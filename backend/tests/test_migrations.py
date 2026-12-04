@@ -599,3 +599,75 @@ def test_document_ownership_retention_migration(migration_db):
     with engine.connect() as conn:
         assert conn.execute(text("SELECT COUNT(*) FROM documents")).scalar() == 1
     engine.dispose()
+
+
+def test_remove_lawyer_verification_migration_keeps_lawyer_data(migration_db):
+    cfg, db_url = migration_db
+
+    # 1. At the previous head, lawyers exist in every verification state.
+    command.upgrade(cfg, "e6b7c8d9f0a1")
+    engine = create_engine(db_url)
+    with engine.begin() as conn:
+        for user_id, status in enumerate(
+            ("UNVERIFIED", "PENDING", "VERIFIED", "REJECTED"), start=1
+        ):
+            conn.execute(
+                text(
+                    "INSERT INTO users (id, email, username, role, is_active) "
+                    "VALUES (:id, :email, :username, 'lawyer', 1)"
+                ),
+                {"id": user_id, "email": f"l{user_id}@example.com", "username": f"l{user_id}"},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO lawyer_profiles (user_id, bar_registration_number, "
+                    "years_experience, verification_status, verification_notes) "
+                    "VALUES (:id, :bar, :years, :status, 'note')"
+                ),
+                {"id": user_id, "bar": f"BAR-{user_id}", "years": user_id, "status": status},
+            )
+    engine.dispose()
+
+    # 2. Upgrading drops the columns and constraint but keeps every profile.
+    command.upgrade(cfg, "head")
+    engine = create_engine(db_url)
+    inspector = inspect(engine)
+    columns = {col["name"] for col in inspector.get_columns("lawyer_profiles")}
+    assert not {"verification_status", "verification_notes"} & columns
+    checks = {c["name"] for c in inspector.get_check_constraints("lawyer_profiles")}
+    assert "ck_lawyer_profiles_verification_status" not in checks
+    assert "ck_lawyer_profiles_experience_non_negative" in checks
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT user_id, bar_registration_number, years_experience "
+                "FROM lawyer_profiles ORDER BY user_id"
+            )
+        ).all()
+        assert conn.execute(text("SELECT COUNT(*) FROM users")).scalar() == 4
+    engine.dispose()
+    assert [tuple(row) for row in rows] == [
+        (1, "BAR-1", 1),
+        (2, "BAR-2", 2),
+        (3, "BAR-3", 3),
+        (4, "BAR-4", 4),
+    ]
+
+    # 3. Downgrade restores the columns (every profile UNVERIFIED) and the
+    #    constraint; re-upgrading is safe.
+    command.downgrade(cfg, "e6b7c8d9f0a1")
+    engine = create_engine(db_url)
+    with engine.connect() as conn:
+        statuses = conn.execute(
+            text("SELECT verification_status FROM lawyer_profiles ORDER BY user_id")
+        ).scalars().all()
+    checks = {c["name"] for c in inspect(engine).get_check_constraints("lawyer_profiles")}
+    engine.dispose()
+    assert statuses == ["UNVERIFIED"] * 4
+    assert "ck_lawyer_profiles_verification_status" in checks
+
+    command.upgrade(cfg, "head")
+    engine = create_engine(db_url)
+    with engine.connect() as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM lawyer_profiles")).scalar() == 4
+    engine.dispose()

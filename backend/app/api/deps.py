@@ -8,7 +8,8 @@ from app.config import settings
 from app.core.database import get_db
 from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.security import decode_access_token_claims
-from app.models import COMPANY_ROLES, USER_ROLES, LawyerProfile, User
+from app.models import COMPANY_ROLES, USER_ROLES, User
+from app.services.account_access import account_block
 
 DbSession = Annotated[Session, Depends(get_db)]
 
@@ -73,7 +74,11 @@ def authenticate_token(db: Session, token: str | None) -> User | None:
     """
 
     if token:
-        return _user_from_token(db, token)
+        user = _user_from_token(db, token)
+        # Pending/rejected or must-change-password accounts get no sockets.
+        if user is not None and account_block(user) is not None:
+            return None
+        return user
     if _demo_fallback_allowed():
         return _ensure_default_user(db)
     return None
@@ -109,6 +114,12 @@ def get_current_user(
             raise UnauthorizedError(
                 "Invalid or expired session.", code="invalid_token"
             )
+        # Accounts awaiting approval, rejected, or holding a bootstrap password
+        # may only use the session endpoints (AuthenticatedUser).
+        block = account_block(user)
+        if block is not None:
+            code, message = block
+            raise ForbiddenError(message, code=code)
         # A real session always wins over the development role preview, so an
         # authenticated request can never spoof its role via the header.
         return user
@@ -161,9 +172,8 @@ AuthenticatedUser = Annotated[User, Depends(get_authenticated_user)]
 def require_role(*roles: str):
     """Dependency factory enforcing that the current user holds one of ``roles``.
 
-    This is real server-side authorization (it runs before the endpoint body),
-    but the identity it checks comes from the stub in :func:`get_current_user`,
-    so it is only as trustworthy as the (currently absent) authentication layer.
+    This is server-side authorization against the authenticated session user
+    resolved by :func:`get_current_user`; it runs before the endpoint body.
     """
 
     allowed = set(roles)
@@ -181,47 +191,7 @@ def require_role(*roles: str):
 
 
 LawyerUser = Annotated[User, Depends(require_role("lawyer"))]
-
-
-def lawyer_verification_status(db: Session, user_id: int) -> str | None:
-    """Return the lawyer's current verification status, or ``None``."""
-
-    return db.scalar(
-        select(LawyerProfile.verification_status).where(
-            LawyerProfile.user_id == user_id
-        )
-    )
-
-
-def ensure_verified_lawyer(db: Session, user: User) -> None:
-    """Reject lawyers that have not completed verification.
-
-    Callers use this for actions that expose confidential case resources. It is
-    intentionally separate from :data:`LawyerUser`: unverified lawyers must
-    still be able to manage their profile and submit verification documents.
-    """
-
-    if user.role != "lawyer":
-        raise ForbiddenError(
-            "You do not have permission to perform this action.",
-            code="insufficient_role",
-            details={"required": ["lawyer"], "actual": user.role},
-        )
-    status = lawyer_verification_status(db, user.id)
-    if status != "VERIFIED":
-        raise ForbiddenError(
-            "Your lawyer account must be verified before accessing this case resource.",
-            code="lawyer_verification_required",
-            details={"verification_status": status},
-        )
-
-
-def require_verified_lawyer(db: DbSession, user: CurrentUser) -> User:
-    ensure_verified_lawyer(db, user)
-    return user
-
-
-VerifiedLawyerUser = Annotated[User, Depends(require_verified_lawyer)]
+AdminUser = Annotated[User, Depends(require_role("admin"))]
 
 
 def validate_session_token(db: Session, token: str | None, user_id: int) -> bool:
@@ -230,7 +200,11 @@ def validate_session_token(db: Session, token: str | None, user_id: int) -> bool
     if not token:
         return False
     user = _user_from_token(db, token)
-    return user is not None and user.id == user_id
+    return (
+        user is not None
+        and user.id == user_id
+        and account_block(user) is None
+    )
 
 
 def require_company_member(user: CurrentUser) -> User:
@@ -270,21 +244,18 @@ def require_company_admin(user: CompanyUser) -> User:
 CompanyAdmin = Annotated[User, Depends(require_company_admin)]
 
 __all__ = [
+    "AdminUser",
     "AuthenticatedUser",
     "CompanyAdmin",
     "CompanyUser",
     "CurrentUser",
     "DbSession",
     "LawyerUser",
-    "VerifiedLawyerUser",
     "authenticate_token",
-    "ensure_verified_lawyer",
     "get_authenticated_user",
     "get_current_user",
-    "lawyer_verification_status",
     "require_company_admin",
     "require_company_member",
     "require_role",
-    "require_verified_lawyer",
     "validate_session_token",
 ]

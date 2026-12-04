@@ -1,8 +1,7 @@
-"""Lawyer profile and verification-state endpoints.
+"""Lawyer profile and directory endpoints.
 
-Verification here only records the lawyer's own submission state. No reviewer,
-document checks or third-party bar-registry integration exists, so the platform
-never claims a profile is independently verified.
+Every authenticated lawyer account can use lawyer features immediately; there
+is no verification or review workflow. Profile details are self-reported.
 """
 
 from __future__ import annotations
@@ -27,7 +26,7 @@ router = APIRouter(tags=["lawyers"])
 def _get_or_create_profile(db: DbSession, user_id: int) -> LawyerProfile:
     profile = db.scalar(select(LawyerProfile).where(LawyerProfile.user_id == user_id))
     if profile is None:
-        profile = LawyerProfile(user_id=user_id, verification_status="UNVERIFIED")
+        profile = LawyerProfile(user_id=user_id)
         db.add(profile)
         db.commit()
         db.refresh(profile)
@@ -60,8 +59,6 @@ def _payload(profile: LawyerProfile, full_name: str | None) -> dict:
         "fee_structure": profile.fee_structure,
         "photo_url": profile.photo_url,
         "availability": profile.availability,
-        "verification_status": profile.verification_status,
-        "verification_notes": profile.verification_notes,
         "profile_complete": _is_complete(profile),
         "created_at": profile.created_at,
         "updated_at": profile.updated_at,
@@ -96,23 +93,6 @@ def update_lawyer_profile(
     return _payload(profile, user.full_name)
 
 
-@router.post("/lawyer/profile/verification", response_model=LawyerProfileRead)
-def submit_for_verification(db: DbSession, user: LawyerUser) -> dict:
-    profile = _get_or_create_profile(db, user.id)
-    # Only move forward from an unverified or rejected state. A manual review
-    # step will eventually consume this; until then the status stays PENDING and
-    # nothing is presented to clients as verified.
-    if profile.verification_status in ("UNVERIFIED", "REJECTED"):
-        profile.verification_status = "PENDING"
-        profile.verification_notes = (
-            "Submission recorded. Automated or manual verification review is not "
-            "implemented yet, so this profile is not independently verified."
-        )
-        db.commit()
-        db.refresh(profile)
-    return _payload(profile, user.full_name)
-
-
 def _directory_entry(profile: LawyerProfile, user: User | None) -> dict:
     return {
         "user_id": profile.user_id,
@@ -127,7 +107,6 @@ def _directory_entry(profile: LawyerProfile, user: User | None) -> dict:
         "fee_structure": profile.fee_structure,
         "availability": profile.availability,
         "photo_url": profile.photo_url,
-        "verification_status": profile.verification_status,
         "profile_complete": _is_complete(profile),
     }
 
@@ -141,7 +120,6 @@ def browse_lawyers(
     location: str | None = Query(default=None, max_length=128),
     min_experience: int | None = Query(default=None, ge=0, le=80),
     consultation_mode: str | None = Query(default=None, max_length=32),
-    verified_only: bool = Query(default=False),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ) -> dict:
@@ -173,8 +151,6 @@ def browse_lawyers(
 
         if wanted_category and wanted_category not in practice:
             continue
-        if verified_only and profile.verification_status != "VERIFIED":
-            continue
         if min_experience is not None and (
             profile.years_experience is None or profile.years_experience < min_experience
         ):
@@ -203,13 +179,8 @@ def browse_lawyers(
 
         entries.append(_directory_entry(profile, account))
 
-    # Verified profiles surface first, then most experience.
-    entries.sort(
-        key=lambda entry: (
-            entry["verification_status"] != "VERIFIED",
-            -(entry["years_experience"] or 0),
-        )
-    )
+    # Most experienced first; the sort is stable, so ties keep profile order.
+    entries.sort(key=lambda entry: -(entry["years_experience"] or 0))
     return {"items": entries[offset : offset + limit], "total": len(entries)}
 
 

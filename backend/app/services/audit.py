@@ -68,6 +68,8 @@ def _finding_payload(finding: RiskFinding, clause: Clause | None) -> dict:
         "description": finding.description,
         "recommendation": finding.recommendation,
         "citation": finding.citation,
+        "source": finding.source or "RULE",
+        "model_confidence": finding.model_confidence,
         "clause_number": clause.clause_number if clause else None,
         "clause_heading": clause.heading if clause else None,
         "clause_page": clause.page_number if clause else None,

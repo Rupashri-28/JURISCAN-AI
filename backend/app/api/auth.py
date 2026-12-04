@@ -21,20 +21,34 @@ from sqlalchemy.exc import IntegrityError
 from app.api.deps import AuthenticatedUser, DbSession
 from app.config import settings
 from app.core.exceptions import (
+    AppError,
     ConflictError,
     ForbiddenError,
     TooManyRequestsError,
     UnauthorizedError,
+    ValidationFailed,
 )
 from app.core.ratelimit import SlidingWindowRateLimiter
 from app.core.security import create_access_token, hash_password, verify_password
 from app.models import Company, LawyerProfile, User
 from app.schemas.auth import (
+    AdminLoginRequest,
     AuthUser,
     LoginRequest,
+    MessageResponse,
     PasswordChangeRequest,
+    PasswordResetConfirm,
+    PasswordResetRequest,
     RegisterRequest,
     TokenResponse,
+)
+from app.services.account_access import initial_account_status
+from app.services.admin import ADMIN_USERNAME, record_admin_action
+from app.services.email import can_send_email
+from app.services.password_reset import (
+    InvalidResetCode,
+    confirm_password_reset,
+    request_password_reset,
 )
 from app.services.users import normalize_email, revoke_user_sessions, unique_username
 
@@ -122,6 +136,8 @@ def register(db: DbSession, payload: RegisterRequest) -> dict:
         organization_name=organization_name,
         role=payload.role,
         is_active=True,
+        # Lawyer and company sign-ups wait for a platform admin's approval.
+        account_status=initial_account_status(payload.role),
     )
     if payload.role == "company":
         company = Company(name=organization_name or payload.full_name.strip())
@@ -140,11 +156,10 @@ def register(db: DbSession, payload: RegisterRequest) -> dict:
             else None,
             jurisdiction=payload.jurisdiction.strip() if payload.jurisdiction else None,
             years_experience=payload.years_experience,
-            practice_areas=[area.strip() for area in payload.practice_areas if area.strip()],
-            languages=[lang.strip() for lang in payload.languages if lang.strip()],
+            practice_areas=[area.strip() for area in (payload.practice_areas or []) if area.strip()],
+            languages=[lang.strip() for lang in (payload.languages or []) if lang.strip()],
             location=payload.location.strip() if payload.location else None,
             bio=payload.bio.strip() if payload.bio else None,
-            verification_status="UNVERIFIED",
         )
         db.add(profile)
 
@@ -185,7 +200,82 @@ def login(db: DbSession, payload: LoginRequest) -> dict:
         )
     if not user.is_active:
         raise ForbiddenError("This account is disabled.", code="account_disabled")
+    if user.role == "admin":
+        # The platform admin has its own sign-in (username ADMIN).
+        raise ForbiddenError(
+            "Administrators sign in on the admin sign-in page.",
+            code="admin_login_required",
+        )
     return _token_response(user)
+
+
+@router.post(
+    "/admin/login",
+    response_model=TokenResponse,
+    dependencies=[Depends(auth_rate_limit)],
+)
+def admin_login(db: DbSession, payload: AdminLoginRequest) -> dict:
+    """Dedicated sign-in for the platform admin account (username ``ADMIN``)."""
+
+    user = None
+    if payload.username.strip().upper() == ADMIN_USERNAME:
+        user = db.scalar(
+            select(User).where(User.username == ADMIN_USERNAME, User.role == "admin")
+        )
+    if user is None:
+        verify_password(payload.password, _DUMMY_HASH)
+    if user is None or not verify_password(payload.password, user.hashed_password):
+        raise UnauthorizedError(
+            "Invalid username or password.", code="invalid_credentials"
+        )
+    if not user.is_active:
+        raise ForbiddenError("This account is disabled.", code="account_disabled")
+    record_admin_action(db, user, "admin.login", target=user)
+    db.commit()
+    db.refresh(user)
+    return _token_response(user)
+
+
+@router.post(
+    "/password-reset/request",
+    response_model=MessageResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(auth_rate_limit)],
+)
+def password_reset_request(db: DbSession, payload: PasswordResetRequest) -> dict:
+    """Email a one-time reset code. The response never reveals whether the
+    address is registered."""
+
+    if not can_send_email():
+        raise AppError(
+            "Password reset by email is not available right now.",
+            code="email_unavailable",
+            status_code=503,
+        )
+    request_password_reset(db, payload.email)
+    return {
+        "message": "If an account exists for that email, a reset code has been sent."
+    }
+
+
+@router.post(
+    "/password-reset/confirm",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(auth_rate_limit)],
+)
+def password_reset_confirm(db: DbSession, payload: PasswordResetConfirm) -> Response:
+    """Set a new password with a reset code and sign out every session."""
+
+    try:
+        confirm_password_reset(
+            db, payload.email, payload.code.strip(), payload.new_password
+        )
+    except InvalidResetCode:
+        raise ValidationFailed(
+            "The reset code is invalid or has expired. Request a new code.",
+            code="invalid_reset_code",
+        ) from None
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
@@ -215,7 +305,15 @@ def change_password(
         raise UnauthorizedError(
             "Current password is incorrect.", code="invalid_current_password"
         )
+    if payload.new_password == payload.current_password:
+        raise ValidationFailed(
+            "Choose a new password that differs from the current one.",
+            code="password_unchanged",
+        )
     user.hashed_password = hash_password(payload.new_password)
+    user.must_change_password = False
+    if user.role == "admin":
+        record_admin_action(db, user, "admin.password_changed", target=user)
     # Revoking after the password update commits both changes atomically.
     revoke_user_sessions(db, user)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

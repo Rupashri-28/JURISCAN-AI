@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.config import settings
 from app.core.database import SessionLocal
@@ -154,6 +154,28 @@ def test_tampered_text_fails_closed_without_partial_content(client):
     assert body["error"]["code"] == "document_decryption_failed"
     assert MARKER not in tampered.text
     assert "JSE1" not in tampered.text
+
+
+def test_upload_without_key_ring_reports_configuration_not_decryption(
+    client, monkeypatch
+):
+    """A server with no document keys must fail closed with an honest error:
+    no document row, no plaintext fallback, and not a misleading
+    "could not be decrypted" message."""
+
+    _, token = _create_user("no-keys@example.com")
+    with SessionLocal() as db:
+        before = db.scalar(select(func.count(Document.id)))
+    monkeypatch.setattr(settings, "document_encryption_keys", "")
+    monkeypatch.setattr(settings, "document_encryption_active_key_id", "")
+
+    response = _upload(client, token)
+
+    assert response.status_code == 503, response.text
+    assert response.json()["error"]["code"] == "document_encryption_unavailable"
+    assert MARKER not in response.text
+    with SessionLocal() as db:
+        assert db.scalar(select(func.count(Document.id))) == before
 
 
 def test_tampered_stored_file_is_rejected(client):

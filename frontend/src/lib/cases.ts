@@ -87,6 +87,3 @@ export function updateLawyerProfile(payload: LawyerProfilePayload): Promise<Lawy
   return api.put<LawyerProfile>("/lawyer/profile", payload)
 }
 
-export function submitLawyerVerification(): Promise<LawyerProfile> {
-  return api.post<LawyerProfile>("/lawyer/profile/verification")
-}

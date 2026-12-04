@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.admin import router as admin_router
 from app.api.audit_reports import router as audit_reports_router
 from app.api.auth import router as auth_router
 from app.api.calls import router as calls_router
@@ -17,8 +18,10 @@ from app.api.realtime import router as realtime_router
 from app.api.settings import router as settings_router
 from app.api.status import router as status_router
 from app.config import settings
+from app.core.database import SessionLocal
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import RequestLoggingMiddleware, logger, setup_logging
+from app.services.admin import ensure_dev_admin
 from app.services.call_signaling import call_signaling_manager
 from app.services.ocr import shutdown_ocr_executor
 from app.services.processing import (
@@ -46,6 +49,13 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     loop = asyncio.get_running_loop()
     case_connections.bind_loop(loop)
     call_signaling_manager.bind_loop(loop)
+
+    if settings.app_env == "development":
+        try:
+            with SessionLocal() as db:
+                ensure_dev_admin(db)
+        except Exception:
+            logger.warning("Development ADMIN bootstrap failed", exc_info=True)
 
     recovery_task: asyncio.Task | None = None
     if settings.app_env != "test":
@@ -100,6 +110,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router, prefix=settings.api_prefix)
     app.include_router(company_router, prefix=settings.api_prefix)
     app.include_router(audit_reports_router, prefix=settings.api_prefix)
+    app.include_router(admin_router, prefix=settings.api_prefix)
     app.include_router(documents_router, prefix=settings.api_prefix)
     app.include_router(cases_router, prefix=settings.api_prefix)
     app.include_router(calls_router, prefix=settings.api_prefix)

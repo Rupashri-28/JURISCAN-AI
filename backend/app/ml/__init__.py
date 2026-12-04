@@ -5,8 +5,9 @@ lightweight inference wrapper around fine-tuned InLegalBERT checkpoints. Heavy
 dependencies (PyTorch, Transformers, scikit-learn) are imported lazily so that
 importing ``app.ml`` never requires the ML extras.
 
-The package is intentionally decoupled from the rule-based analyzer and is not
-wired into any production API route yet.
+The document pipeline uses these checkpoints only through ``app.ml.inference``,
+which refuses base (non-classifier) models and applies a checkpoint only after
+it passes the configured quality gate. See docs/ML_TRAINING.md section 12.
 """
 
 from __future__ import annotations

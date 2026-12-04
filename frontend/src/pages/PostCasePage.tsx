@@ -31,7 +31,6 @@ const CATEGORY_OPTIONS = CASE_CATEGORY_VALUES.map((value) => ({
 
 const CONSULTATION_OPTIONS = [
   { value: "", label: "No preference" },
-  { value: "video", label: "Video call" },
   { value: "phone", label: "Phone" },
   { value: "in-person", label: "In person" },
   { value: "chat", label: "Chat" },

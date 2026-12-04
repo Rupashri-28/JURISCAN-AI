@@ -1,6 +1,6 @@
 import type { FormEvent } from "react"
 import { useState } from "react"
-import { Link, useLocation, useNavigate } from "react-router-dom"
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom"
 
 import { AuthLayout } from "@/components/auth/AuthLayout"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { ApiError } from "@/lib/api"
 import { useAuth } from "@/lib/auth"
+import { noticeFromQuery } from "@/lib/passwords"
 import { dashboardPathForRole } from "@/lib/roles"
 
 export function LoginPage() {
@@ -22,7 +23,10 @@ export function LoginPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const requested = (location.state as { from?: string } | null)?.from
+  const routeState = location.state as { from?: string; notice?: string } | null
+  const requested = routeState?.from
+  const [searchParams] = useSearchParams()
+  const notice = routeState?.notice ?? noticeFromQuery(searchParams.get("notice"))
   const redirectTo =
     requested && requested.startsWith("/dashboard") ? requested : null
 
@@ -45,17 +49,27 @@ export function LoginPage() {
       title="Welcome back"
       description="Sign in to your JurisScan-AI workspace."
       footer={
-        <>
-          New to JurisScan-AI?{" "}
-          <Link className="font-medium text-primary hover:underline" to="/signup">
-            Create an account
+        <div className="flex flex-col gap-2">
+          <span>
+            New to JurisScan-AI?{" "}
+            <Link className="font-medium text-primary hover:underline" to="/signup">
+              Create an account
+            </Link>
+          </span>
+          <Link className="text-xs text-muted-foreground hover:underline" to="/admin/login">
+            Administrator sign-in
           </Link>
-        </>
+        </div>
       }
     >
       <Card className="surface-panel rounded-2xl border border-white/10 shadow-2xl backdrop-blur-xl">
         <CardContent className="pt-6">
           <form className="flex flex-col gap-4" onSubmit={submit} noValidate>
+            {notice && !error ? (
+              <Alert variant="success">
+                <AlertDescription>{notice}</AlertDescription>
+              </Alert>
+            ) : null}
             {error ? (
               <Alert variant="destructive">
                 <AlertTitle>Sign-in failed</AlertTitle>
@@ -77,7 +91,12 @@ export function LoginPage() {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="password">Password</Label>
+              <div className="flex items-center justify-between">
+                <Label htmlFor="password">Password</Label>
+                <Link className="text-xs font-medium text-primary hover:underline" to="/forgot-password">
+                  Forgot password?
+                </Link>
+              </div>
               <Input
                 id="password"
                 type="password"

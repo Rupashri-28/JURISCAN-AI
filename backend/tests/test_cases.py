@@ -1,7 +1,7 @@
 """Tests for the case browsing and lawyer decision workflow.
 
 These tests exercise real server-side authorization by overriding the current
-user dependency, because no authentication layer exists yet.
+user dependency, so each test can act as a specific user.
 """
 
 import pytest
@@ -19,7 +19,7 @@ The Customer may terminate this Agreement for convenience at any time.
 
 
 def _make_user(
-    role: str, name: str, verification_status: str | None = "VERIFIED"
+    role: str, name: str, with_profile: bool = True
 ) -> User:
     db = SessionLocal()
     try:
@@ -31,11 +31,9 @@ def _make_user(
         )
         db.add(user)
         db.flush()
-        if role == "lawyer" and verification_status is not None:
+        if role == "lawyer" and with_profile:
             db.add(
-                LawyerProfile(
-                    user_id=user.id, verification_status=verification_status
-                )
+                LawyerProfile(user_id=user.id)
             )
         db.commit()
         db.refresh(user)
@@ -145,52 +143,41 @@ def test_accept_assigns_case_exclusively(client, login):
     assert client.get("/api/cases/mine").json()["active"][0]["id"] == case_id
 
 
-@pytest.mark.parametrize(
-    "verification_status",
-    ["UNVERIFIED", "PENDING", "REJECTED", None],
-    ids=["unverified", "pending", "rejected", "missing-profile"],
-)
-def test_unverified_lawyers_cannot_take_confidential_case_actions(
-    client, login, verification_status
-):
-    client_user = _make_user("individual", "client-unverified")
-    lawyer = _make_user(
-        "lawyer",
-        f"lawyer-{verification_status or 'missing'}",
-        verification_status=verification_status,
-    )
+@pytest.mark.parametrize("with_profile", [True, False], ids=["profile", "no-profile"])
+def test_any_lawyer_can_take_confidential_case_actions(client, login, with_profile):
+    """There is no verification step: every authenticated lawyer, including one
+    who has not filled in a profile, can act on open cases immediately."""
+
+    suffix = "profile" if with_profile else "bare"
+    client_user = _make_user("individual", f"client-open-{suffix}")
+    asker = _make_user("lawyer", f"lawyer-asker-{suffix}", with_profile=with_profile)
+    taker = _make_user("lawyer", f"lawyer-taker-{suffix}", with_profile=with_profile)
     login(client_user)
     case_id = _create_case(client).json()["id"]
 
-    login(lawyer)
-    accepted = client.post(f"/api/cases/{case_id}/accept")
-    assert accepted.status_code == 403, accepted.text
-    assert accepted.json()["error"]["code"] == "lawyer_verification_required"
-
-    for path in (
-        f"/api/cases/{case_id}/request-info",
+    login(asker)
+    clarification = client.post(
         f"/api/cases/{case_id}/clarifications",
-    ):
-        response = client.post(path, json={"message": "Please share the deed."})
-        assert response.status_code == 403, response.text
-        assert response.json()["error"]["code"] == "lawyer_verification_required"
-
-
-@pytest.mark.parametrize(
-    "verification_status",
-    ["UNVERIFIED", "PENDING", None],
-    ids=["unverified", "pending", "missing-profile"],
-)
-def test_unverified_assigned_lawyer_cannot_read_confidential_case_resources(
-    client, login, verification_status
-):
-    suffix = verification_status or "missing"
-    client_user = _make_user("individual", f"client-assigned-{suffix}")
-    lawyer = _make_user(
-        "lawyer",
-        f"lawyer-assigned-{suffix}",
-        verification_status=verification_status,
+        json={"message": "Please share the deed."},
     )
+    assert clarification.status_code == 201, clarification.text
+
+    login(taker)
+    request_info = client.post(
+        f"/api/cases/{case_id}/request-info", json={"message": "Need the survey map."}
+    )
+    assert request_info.status_code == 200, request_info.text
+    accepted = client.post(f"/api/cases/{case_id}/accept")
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["assigned_lawyer_id"] == taker.id
+
+
+@pytest.mark.parametrize("with_profile", [True, False], ids=["profile", "no-profile"])
+def test_assigned_lawyer_reads_confidential_case_resources(client, login, with_profile):
+    suffix = "profile" if with_profile else "bare"
+    client_user = _make_user("individual", f"client-assigned-{suffix}")
+    lawyer = _make_user("lawyer", f"lawyer-assigned-{suffix}", with_profile=with_profile)
+    outsider = _make_user("lawyer", f"lawyer-outsider-{suffix}")
 
     login(client_user)
     upload = client.post(
@@ -201,24 +188,19 @@ def test_unverified_assigned_lawyer_cannot_read_confidential_case_resources(
     document_id = upload.json()["id"]
     case_id = _create_case(client, document_ids=[document_id]).json()["id"]
 
-    # Simulate a legacy/admin assignment that bypassed the accept endpoint.
-    db = SessionLocal()
-    try:
-        case = db.get(Case, case_id)
-        case.status = "ASSIGNED"
-        case.assigned_lawyer_id = lawyer.id
-        db.commit()
-    finally:
-        db.close()
-
     login(lawyer)
-    case_detail = client.get(f"/api/cases/{case_id}")
-    assert case_detail.status_code == 403
-    assert case_detail.json()["error"]["code"] == "lawyer_verification_required"
+    assert client.post(f"/api/cases/{case_id}/accept").status_code == 200
+    assert client.get(f"/api/cases/{case_id}").status_code == 200
+    assert client.get(f"/api/documents/{document_id}").status_code == 200
+    assert client.get(f"/api/documents/{document_id}/report").status_code == 200
+    assert client.get(f"/api/cases/{case_id}/messages").status_code == 200
 
+    # Exclusive assignment: another lawyer sees none of it.
+    login(outsider)
+    assert client.get(f"/api/cases/{case_id}").status_code == 404
     assert client.get(f"/api/documents/{document_id}").status_code == 404
     assert client.get(f"/api/documents/{document_id}/report").status_code == 404
-    assert client.get(f"/api/cases/{case_id}/messages").status_code == 403
+    assert client.get(f"/api/cases/{case_id}/messages").status_code == 404
 
 
 def test_reject_requires_reason(client, login):
@@ -416,15 +398,13 @@ def test_lawyer_overview_reports_real_counts(client, login):
 
 
 def test_lawyer_profile_defaults_and_update(client, login):
-    lawyer = _make_user(
-        "lawyer", "lawyer-profile", verification_status="UNVERIFIED"
-    )
+    lawyer = _make_user("lawyer", "lawyer-profile")
     login(lawyer)
 
     profile = client.get("/api/lawyer/profile")
     assert profile.status_code == 200
-    assert profile.json()["verification_status"] == "UNVERIFIED"
     assert profile.json()["profile_complete"] is False
+    assert "verification_status" not in profile.json()
 
     updated = client.put(
         "/api/lawyer/profile",
@@ -439,6 +419,29 @@ def test_lawyer_profile_defaults_and_update(client, login):
     assert updated.status_code == 200
     assert updated.json()["profile_complete"] is True
 
-    submitted = client.post("/api/lawyer/profile/verification")
-    assert submitted.status_code == 200
-    assert submitted.json()["verification_status"] == "PENDING"
+    # The verification submission workflow no longer exists.
+    assert client.post("/api/lawyer/profile/verification").status_code in (404, 405)
+
+
+def test_lawyers_gain_no_company_or_admin_permissions(client, login):
+    lawyer = _make_user("lawyer", "lawyer-no-escalation")
+    login(lawyer)
+
+    for path in (
+        "/api/company/team",
+        "/api/company/team/overview",
+        "/api/company/team/invitations",
+        "/api/company/audit-reports",
+        "/api/company/audit-reports/overview",
+    ):
+        response = client.get(path)
+        assert response.status_code == 403, (path, response.text)
+    invite = client.post(
+        "/api/company/team/invitations",
+        json={"email": "victim@example.com", "role": "COMPANY_ADMIN"},
+    )
+    assert invite.status_code in (403, 422), invite.text
+    # Lawyer-only routes still reject the other roles.
+    login(_make_user("company", "company-not-lawyer"))
+    assert client.get("/api/cases/mine").status_code == 403
+    assert client.get("/api/lawyer/profile").status_code == 403

@@ -351,12 +351,6 @@ export function UploadPage() {
         </p>
       </div>
 
-      <div className="rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-xs text-muted-foreground">
-        Files are uploaded to the JurisScan-AI backend and analyzed with an{" "}
-        <span className="font-medium text-foreground">explainable rule-based baseline</span>. No
-        machine-learning model (including Legal-BERT) is trained or used.
-      </div>
-
       <div className="grid gap-6 lg:grid-cols-[1.6fr_1fr]">
         <div className="flex min-w-0 flex-col gap-4">
           {showResults ? (

@@ -488,7 +488,7 @@ function ConsultationsTab({ caseId }: { caseId: string }) {
   const { state, refresh } = useAsync(loader)
   const [scheduledAt, setScheduledAt] = useState("")
   const [duration, setDuration] = useState("30")
-  const [mode, setMode] = useState("video")
+  const [mode, setMode] = useState("phone")
   const [location, setLocation] = useState("")
   const [notes, setNotes] = useState("")
   const [busy, setBusy] = useState(false)
@@ -621,7 +621,6 @@ function ConsultationsTab({ caseId }: { caseId: string }) {
                 value={mode}
                 onChange={(event) => setMode(event.target.value)}
               >
-                <option value="video">Video call</option>
                 <option value="phone">Phone</option>
                 <option value="in-person">In person</option>
                 <option value="chat">Chat</option>

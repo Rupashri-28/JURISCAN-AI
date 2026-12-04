@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from starlette.concurrency import run_in_threadpool
 
-from app.api.deps import CurrentUser, DbSession, ensure_verified_lawyer
+from app.api.deps import CurrentUser, DbSession
 from app.core.database import SessionLocal
 from app.core.exceptions import (
     ConflictError,
@@ -86,8 +86,6 @@ def _get_authorized_case(db: DbSession, case_id: int, user: User) -> Case:
         if case.assigned_lawyer_id is None:
             raise ConflictError("Cannot initiate or participate in calls: no lawyer is assigned to this case.")
         raise ForbiddenError("You are not authorized to participate in calls for this case.")
-    if user.role == "lawyer" and case.assigned_lawyer_id == user.id:
-        ensure_verified_lawyer(db, user)
     return case
 
 

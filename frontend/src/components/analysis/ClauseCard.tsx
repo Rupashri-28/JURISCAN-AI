@@ -43,6 +43,19 @@ export function ClauseCard({
           {finding.ocr_confidence !== null && finding.ocr_confidence !== undefined ? (
             <span>OCR {Math.round(finding.ocr_confidence * 100)}%</span>
           ) : null}
+          {finding.source === "ML" ? (
+            <span
+              className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+              title="Predicted by the InLegalBERT model, not a rule. Not counted in the risk score; needs lawyer review."
+            >
+              ML prediction
+              {finding.model_confidence != null
+                ? ` · ${Math.round(finding.model_confidence * 100)}%`
+                : ""}
+            </span>
+          ) : (
+            <span className="rounded border border-border px-1.5 py-0.5 text-[10px]">Rule</span>
+          )}
           {finding.rule_code ? (
             <span className="rounded border border-border px-1.5 py-0.5 font-mono text-[10px]">
               {finding.rule_code}

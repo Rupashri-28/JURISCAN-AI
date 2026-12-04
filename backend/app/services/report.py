@@ -89,6 +89,20 @@ def _join_names(names: list[str]) -> str:
     return ", ".join(unique[:-1]) + f" and {unique[-1]}"
 
 
+def finding_source_label(finding: RiskFinding) -> str:
+    """Say plainly whether a finding came from a rule or from the ML model."""
+
+    if (finding.source or "RULE") == "ML":
+        confidence = finding.model_confidence
+        conf = f", {confidence:.0%} model confidence" if confidence is not None else ""
+        return (
+            f"Source: InLegalBERT machine-learning prediction{conf}; not "
+            "corroborated by a rule and not counted in the risk score."
+        )
+    code = f" {finding.rule_code}" if finding.rule_code else ""
+    return f"Source: rule-based baseline, rule{code}."
+
+
 def executive_summary(findings: list[RiskFinding], clause_count: int) -> list[str]:
     """Plain-English summary paragraphs derived from the actual findings."""
 
@@ -126,6 +140,15 @@ def executive_summary(findings: list[RiskFinding], clause_count: int) -> list[st
     else:
         paragraphs.append(
             "The points raised are low-to-medium priority, but still worth reading."
+        )
+
+    ml_count = sum(1 for finding in findings if (finding.source or "RULE") == "ML")
+    if ml_count:
+        paragraphs.append(
+            f"{ml_count} of these point(s) come from the InLegalBERT "
+            "machine-learning model rather than the rule set. The model gives no "
+            "reasons, so a lawyer must confirm them; they do not affect the "
+            "risk score."
         )
 
     paragraphs.append(
@@ -358,6 +381,13 @@ class _Writer:
                 color=MUTED,
             )
         self.y += 16
+
+        self.para(
+            _printable(finding_source_label(finding)),
+            size=8,
+            color=MUTED,
+            spacing_after=2,
+        )
 
         if finding.requires_review:
             reason = (
@@ -597,4 +627,9 @@ def build_report_pdf(
     return writer.doc.tobytes()
 
 
-__all__ = ["build_report_pdf", "executive_summary", "severity_impact"]
+__all__ = [
+    "build_report_pdf",
+    "executive_summary",
+    "finding_source_label",
+    "severity_impact",
+]

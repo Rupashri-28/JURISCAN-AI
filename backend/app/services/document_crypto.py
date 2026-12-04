@@ -36,6 +36,11 @@ class DocumentEncryptionError(Exception):
     """Raised when document key configuration or ciphertext validation fails."""
 
 
+class DocumentEncryptionConfigError(DocumentEncryptionError):
+    """The key ring is missing or malformed (a server configuration problem,
+    not a property of any stored ciphertext)."""
+
+
 class KeyProvider(Protocol):
     @property
     def active_key_id(self) -> str: ...
@@ -52,18 +57,18 @@ class KeyRing:
         if not isinstance(active_key_id, str) or not _KEY_ID.fullmatch(
             active_key_id
         ):
-            raise DocumentEncryptionError(_INVALID_CONFIG)
+            raise DocumentEncryptionConfigError(_INVALID_CONFIG)
         if not keys:
-            raise DocumentEncryptionError(_INVALID_CONFIG)
+            raise DocumentEncryptionConfigError(_INVALID_CONFIG)
         normalized: dict[str, bytes] = {}
         for key_id, key in keys.items():
             if not isinstance(key_id, str) or not _KEY_ID.fullmatch(key_id):
-                raise DocumentEncryptionError(_INVALID_CONFIG)
+                raise DocumentEncryptionConfigError(_INVALID_CONFIG)
             if not isinstance(key, (bytes, bytearray)) or len(key) != KEY_SIZE:
-                raise DocumentEncryptionError(_INVALID_CONFIG)
+                raise DocumentEncryptionConfigError(_INVALID_CONFIG)
             normalized[key_id] = bytes(key)
         if active_key_id not in normalized:
-            raise DocumentEncryptionError(_INVALID_CONFIG)
+            raise DocumentEncryptionConfigError(_INVALID_CONFIG)
         self._keys = normalized
         self._active_key_id = active_key_id
 
@@ -90,24 +95,24 @@ class KeyRing:
         decoded: dict[str, bytes] = {}
         for key_id, encoded in keys.items():
             if not isinstance(key_id, str) or not isinstance(encoded, str):
-                raise DocumentEncryptionError(_INVALID_CONFIG)
+                raise DocumentEncryptionConfigError(_INVALID_CONFIG)
             try:
                 key = base64.b64decode(encoded, validate=True)
             except (binascii.Error, ValueError):
-                raise DocumentEncryptionError(_INVALID_CONFIG) from None
+                raise DocumentEncryptionConfigError(_INVALID_CONFIG) from None
             if len(key) != KEY_SIZE:
-                raise DocumentEncryptionError(_INVALID_CONFIG)
+                raise DocumentEncryptionConfigError(_INVALID_CONFIG)
             decoded[key_id] = key
         return cls(decoded, active_key_id)
 
     @classmethod
     def from_json(cls, raw: str, active_key_id: str) -> "KeyRing":
         if not isinstance(raw, str) or not isinstance(active_key_id, str):
-            raise DocumentEncryptionError(_INVALID_CONFIG)
+            raise DocumentEncryptionConfigError(_INVALID_CONFIG)
         try:
             keys = parse_document_encryption_keys(raw)
         except ValueError:
-            raise DocumentEncryptionError(_INVALID_CONFIG) from None
+            raise DocumentEncryptionConfigError(_INVALID_CONFIG) from None
         return cls.from_base64(keys, active_key_id)
 
     @classmethod
@@ -115,7 +120,7 @@ class KeyRing:
         raw = getattr(config, "document_encryption_keys", "")
         active_key_id = getattr(config, "document_encryption_active_key_id", "")
         if not isinstance(raw, str) or not isinstance(active_key_id, str):
-            raise DocumentEncryptionError(_INVALID_CONFIG)
+            raise DocumentEncryptionConfigError(_INVALID_CONFIG)
         return cls.from_json(raw, active_key_id)
 
     def __repr__(self) -> str:
@@ -451,6 +456,7 @@ def is_encrypted_text(envelope: str) -> bool:
 
 
 __all__ = [
+    "DocumentEncryptionConfigError",
     "DocumentEncryptionError",
     "ENVELOPE_VERSION",
     "FILE_MAGIC",

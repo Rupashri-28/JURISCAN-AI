@@ -12,7 +12,6 @@ import type { CSSProperties } from "react"
 import { Link } from "react-router-dom"
 
 import { SeverityBadge } from "@/components/analysis/RiskBadges"
-import { ConnectionStatus } from "@/components/layout/ConnectionStatus"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -178,13 +177,6 @@ export function HomePage() {
             </Button>
           </div>
 
-          <div
-            className="animate-rise mt-10 inline-flex items-center gap-3 rounded-xl border border-white/10 bg-[#090e1b]/80 px-4 py-2 shadow-sm backdrop-blur-md"
-            style={{ animationDelay: "300ms" }}
-          >
-            <span className="text-sm text-muted-foreground">Service status</span>
-            <ConnectionStatus />
-          </div>
         </div>
       </section>
 

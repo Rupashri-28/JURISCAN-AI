@@ -94,12 +94,12 @@ export function RegisterPage() {
     if (isLawyer) {
       const years = form.years_experience.trim()
       payload.bar_registration_number = form.bar_registration_number.trim()
-      payload.jurisdiction = form.jurisdiction.trim()
+      payload.jurisdiction = form.jurisdiction.trim() || undefined
       payload.years_experience = years === "" ? undefined : Number(years)
       payload.practice_areas = splitList(form.practice_areas)
       payload.languages = splitList(form.languages)
       payload.location = form.location.trim() || undefined
-      payload.bio = form.bio.trim()
+      payload.bio = form.bio.trim() || undefined
     }
 
     return payload
@@ -118,7 +118,31 @@ export function RegisterPage() {
       const created = await register(payload)
       navigate(dashboardPathForRole(created.role), { replace: true })
     } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : "Could not create your account.")
+      // The API formats validation errors into a readable per-field message.
+      if (caught instanceof ApiError) {
+        let msg = caught.message
+        if (caught.details && Array.isArray(caught.details) && caught.details.length > 0) {
+          const detailsList = caught.details
+            .map((item: any) => {
+              let m = item.msg || ""
+              if (m.startsWith("Value error, ")) {
+                m = m.slice("Value error, ".length)
+              }
+              const field = item.loc?.[item.loc.length - 1]
+              if (field && field !== "body" && !m.toLowerCase().includes(String(field).toLowerCase())) {
+                return `${String(field).replace(/_/g, " ")}: ${m}`
+              }
+              return m
+            })
+            .filter(Boolean)
+          if (detailsList.length > 0) {
+            msg = detailsList.join(". ")
+          }
+        }
+        setError(msg)
+      } else {
+        setError("Could not create your account.")
+      }
     } finally {
       setBusy(false)
     }
@@ -222,6 +246,7 @@ export function RegisterPage() {
                     <Input
                       id="bar_registration_number"
                       required
+                      placeholder="e.g. MAH/1234/2020"
                       value={form.bar_registration_number}
                       onChange={(event) => update("bar_registration_number", event.target.value)}
                     />
@@ -230,7 +255,7 @@ export function RegisterPage() {
                     <Label htmlFor="jurisdiction">Jurisdiction</Label>
                     <Input
                       id="jurisdiction"
-                      required
+                      placeholder="e.g. India — Maharashtra"
                       value={form.jurisdiction}
                       onChange={(event) => update("jurisdiction", event.target.value)}
                     />
@@ -241,7 +266,8 @@ export function RegisterPage() {
                       id="years_experience"
                       type="number"
                       min={0}
-                      required
+                      max={80}
+                      placeholder="e.g. 5"
                       value={form.years_experience}
                       onChange={(event) => update("years_experience", event.target.value)}
                     />
@@ -250,6 +276,7 @@ export function RegisterPage() {
                     <Label htmlFor="location">Location</Label>
                     <Input
                       id="location"
+                      placeholder="e.g. Mumbai"
                       value={form.location}
                       onChange={(event) => update("location", event.target.value)}
                     />
@@ -258,8 +285,7 @@ export function RegisterPage() {
                     <Label htmlFor="practice_areas">Practice areas</Label>
                     <Input
                       id="practice_areas"
-                      required
-                      placeholder="property, family"
+                      placeholder="e.g. Corporate Law, Property"
                       value={form.practice_areas}
                       onChange={(event) => update("practice_areas", event.target.value)}
                     />
@@ -268,7 +294,7 @@ export function RegisterPage() {
                     <Label htmlFor="languages">Languages</Label>
                     <Input
                       id="languages"
-                      placeholder="English, Hindi"
+                      placeholder="e.g. English, Hindi"
                       value={form.languages}
                       onChange={(event) => update("languages", event.target.value)}
                     />
@@ -277,17 +303,12 @@ export function RegisterPage() {
                     <Label htmlFor="bio">Professional bio</Label>
                     <Textarea
                       id="bio"
-                      required
                       value={form.bio}
                       onChange={(event) => update("bio", event.target.value)}
-                      placeholder="Brief background and areas of focus."
+                      placeholder="Brief background and areas of focus (optional)."
                     />
                   </div>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  Your profile starts as unverified. Verification review is not automated yet, so
-                  nothing is presented to clients as independently verified.
-                </p>
               </div>
             ) : null}
 

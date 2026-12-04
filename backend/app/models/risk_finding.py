@@ -5,6 +5,9 @@ from app.core.database import Base
 from app.models.base import TimestampMixin
 
 SEVERITIES = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
+# Where a finding came from: the deterministic rule engine or an approved
+# InLegalBERT classifier. Kept separate so reports can explain each finding.
+FINDING_SOURCES = ("RULE", "ML")
 
 
 class RiskFinding(Base, TimestampMixin):
@@ -30,6 +33,12 @@ class RiskFinding(Base, TimestampMixin):
     )
     review_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     ocr_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    source: Mapped[str] = mapped_column(
+        String(8), nullable=False, default="RULE", server_default="RULE"
+    )
+    # Softmax confidence of the ML prediction behind an ML finding; NULL for
+    # rule findings (rules are deterministic and have no confidence).
+    model_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     analysis: Mapped["Analysis"] = relationship(back_populates="risk_findings")
     clause: Mapped["Clause"] = relationship(back_populates="risk_findings")
@@ -38,6 +47,10 @@ class RiskFinding(Base, TimestampMixin):
         CheckConstraint(
             "severity IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')",
             name="ck_risk_findings_severity",
+        ),
+        CheckConstraint(
+            "source IN ('RULE', 'ML')",
+            name="ck_risk_findings_source",
         ),
         Index("ix_risk_findings_analysis_severity", "analysis_id", "severity"),
     )

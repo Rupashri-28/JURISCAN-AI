@@ -126,6 +126,24 @@ class Settings(BaseSettings):
     # staging ignore this flag even if it is set.
     allow_demo_user: bool = False
 
+    # Outgoing email (password-reset codes). When SMTP_HOST is empty, codes are
+    # written to the server log in development only; every other environment
+    # refuses to issue a code it cannot deliver.
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = ""
+    smtp_password: str = Field(default="", repr=False)
+    smtp_from: str = "JurisScan-AI <no-reply@juriscan.ai>"
+    smtp_use_tls: bool = True
+    password_reset_code_ttl_minutes: int = Field(default=15, ge=1, le=120)
+    password_reset_max_attempts: int = Field(default=5, ge=1, le=20)
+
+    # Development only: create the platform ADMIN account (username ``ADMIN``,
+    # password ``admin``, forced to change on first sign-in) at startup when no
+    # admin exists. Ignored in every other environment; production admins are
+    # created with ``python -m app.cli.create_admin``.
+    dev_bootstrap_admin: bool = True
+
     # OCR (scanned/image-only PDF pages). Requires the optional
     # ``rapidocr-onnxruntime`` and ``pymupdf`` packages; when they are not
     # installed OCR is skipped and scanned documents fail with a clear error.
@@ -143,6 +161,23 @@ class Settings(BaseSettings):
     ocr_quality_warning_threshold: float = Field(default=0.65, ge=0, le=1)
     ocr_native_recheck_threshold: float = Field(default=0.45, ge=0, le=1)
     ocr_merge_margin: float = Field(default=0.08, ge=0, le=1)
+
+    # InLegalBERT clause classifiers (requirements-ml.txt). ``on`` applies only
+    # checkpoints that pass the quality gate below; ``shadow`` records every
+    # valid classifier's predictions without applying them; ``off`` skips ML.
+    # The rule-based baseline always runs and decides the risk score.
+    ml_analysis_mode: Literal["off", "shadow", "on"] = "on"
+    ml_device: Literal["cpu", "cuda", "auto"] = "cpu"
+    ml_num_threads: int = Field(default=0, ge=0, le=64)  # 0 = PyTorch default
+    ml_batch_size: int = Field(default=16, ge=1, le=256)
+    ml_max_length: int = Field(default=256, ge=16, le=512)
+    # Per-prediction minimum softmax confidence before an approved model's
+    # prediction is surfaced.
+    ml_min_confidence: float = Field(default=0.60, ge=0, le=1)
+    # Checkpoint quality gate, checked against the recorded test metrics.
+    ml_gate_min_test_samples: int = Field(default=100, ge=1)
+    ml_gate_min_macro_f1: float = Field(default=0.70, ge=0, le=1)
+    ml_gate_require_all_labels_predicted: bool = True
 
     # Documents left in PROCESSING for longer than this are treated as stale
     # and marked FAILED so they can be retried instead of getting stuck. This

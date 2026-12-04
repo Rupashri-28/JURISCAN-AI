@@ -1,4 +1,4 @@
-import { BadgeCheck, MapPin, Search, Scale, Star } from "lucide-react"
+import { MapPin, Search, Scale, Star } from "lucide-react"
 import { useCallback, useState } from "react"
 import { useNavigate } from "react-router-dom"
 
@@ -26,24 +26,11 @@ import {
   consultationModeLabel,
   experienceLabel,
   initials,
-  verificationLabel,
 } from "@/lib/lawyerFilters"
 import { listLawyers } from "@/lib/lawyers"
 import type { LawyerDirectoryEntry } from "@/lib/types"
 
 const PAGE_SIZE = 12
-
-function VerifiedBadge({ status }: { status: string }) {
-  if (status === "VERIFIED") {
-    return (
-      <Badge variant="success">
-        <BadgeCheck className="size-3" aria-hidden="true" />
-        Verified
-      </Badge>
-    )
-  }
-  return <Badge variant="outline">{verificationLabel(status)}</Badge>
-}
 
 function LawyerCard({
   entry,
@@ -68,7 +55,6 @@ function LawyerCard({
               {entry.location ?? entry.jurisdiction ?? "Location not stated"}
             </p>
           </div>
-          <VerifiedBadge status={entry.verification_status} />
         </div>
 
         <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
@@ -113,7 +99,6 @@ export function FindLawyerPage() {
   const [location, setLocation] = useState("")
   const [minExperience, setMinExperience] = useState("any")
   const [mode, setMode] = useState("all")
-  const [verification, setVerification] = useState("any")
   const [offset, setOffset] = useState(0)
   const [selected, setSelected] = useState<LawyerDirectoryEntry | null>(null)
 
@@ -125,11 +110,10 @@ export function FindLawyerPage() {
         location,
         min_experience: minExperience === "any" ? undefined : Number(minExperience),
         consultation_mode: mode,
-        verified_only: verification === "verified",
         limit: PAGE_SIZE,
         offset,
       }),
-    [q, category, location, minExperience, mode, verification, offset],
+    [q, category, location, minExperience, mode, offset],
   )
   const { state, refresh } = useAsync(loader)
 
@@ -245,21 +229,6 @@ export function FindLawyerPage() {
               ))}
             </Select>
           </div>
-
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="lawyer-verification">Verification</Label>
-            <Select
-              id="lawyer-verification"
-              value={verification}
-              onChange={(event) => {
-                setOffset(0)
-                setVerification(event.target.value)
-              }}
-            >
-              <option value="any">Any status</option>
-              <option value="verified">Verified only</option>
-            </Select>
-          </div>
         </CardContent>
       </Card>
 
@@ -323,10 +292,7 @@ export function FindLawyerPage() {
           {selected ? (
             <>
               <DialogHeader>
-                <DialogTitle className="flex items-center gap-2">
-                  {selected.full_name ?? "Unnamed lawyer"}
-                  <VerifiedBadge status={selected.verification_status} />
-                </DialogTitle>
+                <DialogTitle>{selected.full_name ?? "Unnamed lawyer"}</DialogTitle>
                 <DialogDescription>
                   {selected.location ?? selected.jurisdiction ?? "Location not stated"} ·{" "}
                   {experienceLabel(selected.years_experience)}
@@ -385,11 +351,9 @@ export function FindLawyerPage() {
                   </div>
                 ) : null}
 
-                {selected.verification_status !== "VERIFIED" ? (
-                  <p className="rounded-lg border border-border p-3 text-xs text-muted-foreground">
-                    This profile has not been independently verified. Credentials are self-reported.
-                  </p>
-                ) : null}
+                <p className="rounded-lg border border-border p-3 text-xs text-muted-foreground">
+                  Profile details are self-reported by the lawyer.
+                </p>
               </div>
 
               <DialogFooter>

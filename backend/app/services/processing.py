@@ -37,7 +37,8 @@ from app.core.exceptions import (
 )
 from app.core.logging import logger
 from app.models import Analysis, Clause, Document, RiskFinding, User
-from app.services.analysis import MODEL_NAME, analyze_segments
+from app.services.analysis import analyze_segments
+from app.services.ml_analysis import run_ml_analysis
 from app.services.clause_quality import assess_clause_quality
 from app.services.document_content import (
     assign_document_key,
@@ -524,6 +525,9 @@ def run_processing(
             if quality.get("requires_verification")
         }
         result = analyze_segments(segments)
+        # InLegalBERT runs on the in-memory plaintext clauses, before anything
+        # is encrypted or persisted, and never fails the document.
+        ml = run_ml_analysis(segments, result)
         review_finding_count = sum(
             1
             for finding in result.findings
@@ -569,8 +573,13 @@ def run_processing(
             dek=dek,
         )
 
+        # Assign for every clause so a re-analysis clears stale predictions on
+        # reused clause rows.
+        for index, clause in enumerate(clauses):
+            clause.ml_predictions = ml.clause_predictions.get(index)
+
         now = extracted.extracted_at
-        summary = result.summary
+        summary = ml.apply_to_summary(result.summary)
         if extracted.quality_warnings:
             notice = " ".join(extracted.quality_warnings)
             summary = f"{summary}\n\nOCR quality notice: {notice}"
@@ -583,10 +592,12 @@ def run_processing(
             )
         analysis = Analysis(
             document_id=document.id,
-            model_name=MODEL_NAME,
+            model_name=ml.model_name,
             status="COMPLETED",
+            # The risk score is always the rule-based baseline's score.
             risk_score=result.risk_score,
             summary=summary,
+            ml_metadata=ml.metadata(),
             started_at=now,
             completed_at=now,
         )
@@ -625,6 +636,38 @@ def run_processing(
                     requires_review=requires_review,
                     review_reason=review_reason,
                     ocr_confidence=confidence,
+                    source="RULE",
+                )
+            )
+
+        for ml_finding in ml.findings:
+            clause = clauses[ml_finding.segment_index]
+            quality = clause_qualities[ml_finding.segment_index]
+            confidence = quality.get("confidence")
+            review_reason = (
+                f"Machine-learning prediction ({ml_finding.confidence:.0%} model "
+                "confidence) that no rule corroborates. A lawyer should confirm it."
+            )
+            if quality.get("requires_verification"):
+                review_reason += (
+                    f" Clause {clause.clause_number} was also read from "
+                    "low-confidence OCR; verify the wording."
+                )
+            db.add(
+                RiskFinding(
+                    analysis_id=analysis.id,
+                    clause_id=clause.id,
+                    rule_code=ml_finding.rule_code,
+                    severity=ml_finding.severity,
+                    title=ml_finding.title,
+                    description=ml_finding.description,
+                    recommendation=ml_finding.recommendation,
+                    citation=None,
+                    requires_review=True,
+                    review_reason=review_reason,
+                    ocr_confidence=confidence,
+                    source="ML",
+                    model_confidence=ml_finding.confidence,
                 )
             )
 

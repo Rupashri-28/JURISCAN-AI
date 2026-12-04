@@ -19,11 +19,11 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import WebSocket
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal
-from app.models import Case, CaseMessage, LawyerProfile, User
+from app.models import Case, CaseMessage, User
+from app.services.account_access import account_block
 
 
 def display_name(user: Any | None) -> str | None:
@@ -68,26 +68,14 @@ def is_case_party(case: Case, user_id: int) -> bool:
 
 
 def _load_authorized_case(db: Session, case_id: int, user_id: int) -> Case | None:
-    """Resolve the case only for an active, authorized party.
-
-    A lawyer must also still be verified: a session that was opened while the
-    account was verified must not keep access after verification is revoked.
-    """
+    """Resolve the case only for an active, authorized party."""
 
     user = db.get(User, user_id)
-    if user is None or not user.is_active:
+    if user is None or not user.is_active or account_block(user) is not None:
         return None
     case = db.get(Case, case_id)
     if case is None or not is_case_party(case, user_id):
         return None
-    if user.role == "lawyer" and case.assigned_lawyer_id == user_id:
-        status = db.scalar(
-            select(LawyerProfile.verification_status).where(
-                LawyerProfile.user_id == user_id
-            )
-        )
-        if status != "VERIFIED":
-            return None
     return case
 
 

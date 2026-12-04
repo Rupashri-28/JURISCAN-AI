@@ -17,6 +17,9 @@ os.environ["DOCUMENT_ENCRYPTION_KEYS"] = f'{{"v1":"{_TEST_DOCUMENT_KEY}"}}'
 # invitation rate limiters globally; tests/test_rate_limit.py re-enables them.
 os.environ["AUTH_RATE_LIMIT_MAX_REQUESTS"] = "0"
 os.environ["COMPANY_INVITATION_RATE_LIMIT_MAX_REQUESTS"] = "0"
+# Keep the general suite independent of whatever checkpoints exist under
+# models/. tests/test_ml_inference.py switches ML on explicitly.
+os.environ["ML_ANALYSIS_MODE"] = "off"
 
 import pytest
 from fastapi.testclient import TestClient
