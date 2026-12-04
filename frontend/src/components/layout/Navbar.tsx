@@ -4,7 +4,6 @@ import { Link, useLocation, useNavigate } from "react-router-dom"
 import { cn } from "@/lib/utils"
 
 import { Brand } from "@/components/layout/Brand"
-import { ConnectionStatus } from "@/components/layout/ConnectionStatus"
 import { ThemeToggle } from "@/components/layout/ThemeToggle"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -145,7 +144,6 @@ export function Navbar() {
         </nav>
 
         <div className="hidden items-center gap-3 md:flex">
-          <ConnectionStatus compact />
           <ThemeToggle />
           {authenticated ? <AccountMenu /> : <AuthActions />}
         </div>
@@ -212,9 +210,6 @@ export function Navbar() {
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-2">
-              <ConnectionStatus compact />
-            </div>
           </div>
         </div>
       ) : null}

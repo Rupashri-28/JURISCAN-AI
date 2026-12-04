@@ -16,7 +16,7 @@ from app.models import LawyerProfile, User
 
 
 def _make_user(
-    role: str, name: str, verification_status: str | None = "VERIFIED"
+    role: str, name: str, with_profile: bool = True
 ) -> User:
     db = SessionLocal()
     try:
@@ -28,11 +28,9 @@ def _make_user(
         )
         db.add(user)
         db.flush()
-        if role == "lawyer" and verification_status is not None:
+        if role == "lawyer" and with_profile:
             db.add(
-                LawyerProfile(
-                    user_id=user.id, verification_status=verification_status
-                )
+                LawyerProfile(user_id=user.id)
             )
         db.commit()
         db.refresh(user)
@@ -367,7 +365,7 @@ def test_appointment_proposer_cannot_confirm_and_cannot_reconfirm(client, login)
     login(client_user)
     appointment_id = client.post(
         f"/api/cases/{case_id}/appointments",
-        json={"scheduled_at": "2030-02-02T10:00:00+00:00", "mode": "video"},
+        json={"scheduled_at": "2030-02-02T10:00:00+00:00", "mode": "phone"},
     ).json()[0]["id"]
     own_confirm = client.post(f"/api/cases/{case_id}/appointments/{appointment_id}/confirm")
     assert own_confirm.status_code == 403

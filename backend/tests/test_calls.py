@@ -1,7 +1,7 @@
 """Tests for real-time voice calling backend foundation.
 
 Covers:
-- Authorization: case owner and assigned lawyer only; verification on every API and WebSocket event
+- Authorization: case owner and assigned lawyer only; re-checked on every API and WebSocket event
 - Call lifecycle: ringing, accepted, rejected, missed, ended states and duration calculation
 - Invalid transitions: attempting to accept/reject/end terminal or invalid state calls
 - Concurrent calls: preventing multiple active calls per case via transactions and unique constraint
@@ -32,7 +32,7 @@ CASE_PAYLOAD = {
 
 
 def _make_user(
-    role: str, name: str, verification_status: str | None = "VERIFIED"
+    role: str, name: str, with_profile: bool = True
 ) -> User:
     db = SessionLocal()
     try:
@@ -44,11 +44,9 @@ def _make_user(
         )
         db.add(user)
         db.flush()
-        if role == "lawyer" and verification_status is not None:
+        if role == "lawyer" and with_profile:
             db.add(
-                LawyerProfile(
-                    user_id=user.id, verification_status=verification_status
-                )
+                LawyerProfile(user_id=user.id)
             )
         db.commit()
         db.refresh(user)
@@ -362,27 +360,16 @@ def test_websocket_stranger_cannot_connect(client: TestClient, login):
     assert excinfo.value.code == 4403
 
 
-def test_unverified_assigned_lawyer_cannot_use_calls(client: TestClient, login):
-    client_user = _make_user("individual", "call-unverified-client")
-    lawyer = _make_user(
-        "lawyer", "call-unverified-lawyer", verification_status="PENDING"
-    )
+def test_assigned_lawyer_without_profile_can_use_calls(client: TestClient, login):
+    client_user = _make_user("individual", "call-bare-client")
+    lawyer = _make_user("lawyer", "call-bare-lawyer", with_profile=False)
     login(client_user)
     case_id = client.post("/api/cases", json=CASE_PAYLOAD).json()["id"]
 
-    db = SessionLocal()
-    try:
-        case = db.get(Case, case_id)
-        case.status = "ASSIGNED"
-        case.assigned_lawyer_id = lawyer.id
-        db.commit()
-    finally:
-        db.close()
-
     login(lawyer)
-    denied = client.post(f"/api/cases/{case_id}/calls")
-    assert denied.status_code == 403
-    assert denied.json()["error"]["code"] == "lawyer_verification_required"
+    assert client.post(f"/api/cases/{case_id}/accept").status_code == 200
+    started = client.post(f"/api/cases/{case_id}/calls")
+    assert started.status_code == 201, started.text
 
 
 def test_suspended_account_call_socket_is_disconnected(
@@ -478,16 +465,16 @@ def test_call_socket_rechecks_case_authorization_per_event(
         _close_ws(websocket)
 
 
-def test_call_socket_rejects_revoked_lawyer_verification(
+def test_call_socket_rejects_lawyer_after_case_is_reassigned(
     client: TestClient, login
 ):
     _client_user, lawyer, case_id = _assigned_case(client, login)
+    replacement = _make_user("lawyer", "call-replacement-lawyer")
     websocket = _open_call_ws(client, case_id, lawyer)
     try:
         db = SessionLocal()
         try:
-            profile = db.query(LawyerProfile).filter_by(user_id=lawyer.id).one()
-            profile.verification_status = "REJECTED"
+            db.get(Case, case_id).assigned_lawyer_id = replacement.id
             db.commit()
         finally:
             db.close()

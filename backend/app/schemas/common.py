@@ -14,6 +14,17 @@ class HealthResponse(BaseModel):
     environment: str
 
 
+# Video consultations are not offered. Existing stored values stay readable;
+# only new input is rejected.
+REMOVED_CONSULTATION_MODES = frozenset({"video", "video call", "video-call"})
+
+
+def reject_removed_consultation_mode(value: str | None) -> str | None:
+    if value is not None and value.strip().lower() in REMOVED_CONSULTATION_MODES:
+        raise ValueError("Video consultations are not available.")
+    return value
+
+
 class StatusResponse(BaseModel):
     status: str
     app: str

@@ -26,11 +26,20 @@ models/*.pt
 models/*.bin
 models/*.safetensors
 models/inlegalbert_*/
+# Training runs and evaluation reports (checkpoints are ~440 MB each)
+models/experiments/
+models/evaluations/
+# Checkpoint promotion backups and transient swap folders
+models/checkpoint_backups/
+models/.staging-*/
+models/.replaced-*/
 
 # Data
 data/raw/
 data/processed/
 data/uploads/
+# Local database/document backups (may contain user documents)
+data/backups/
 backend/data/
 *.csv.tmp
 

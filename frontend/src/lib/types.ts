@@ -102,6 +102,10 @@ export interface RiskFindingRead {
   requires_review?: boolean
   review_reason?: string | null
   ocr_confidence?: number | null
+  /** "RULE" = rule-based baseline; "ML" = approved InLegalBERT classifier. */
+  source?: "RULE" | "ML"
+  /** Softmax confidence behind an ML finding; null for rule findings. */
+  model_confidence?: number | null
   created_at: string
   updated_at: string
 }
@@ -114,6 +118,7 @@ export interface AnalysisRead {
   risk_score: number | null
   safety_score: number | null
   summary: string | null
+  ml_metadata?: Record<string, unknown> | null
   started_at: string | null
   completed_at: string | null
   created_at: string
@@ -274,8 +279,6 @@ export interface LawyerProfile {
   fee_structure: string | null
   photo_url: string | null
   availability: string | null
-  verification_status: string
-  verification_notes: string | null
   profile_complete: boolean
   created_at: string
   updated_at: string
@@ -294,7 +297,6 @@ export interface LawyerDirectoryEntry {
   fee_structure: string | null
   availability: string | null
   photo_url: string | null
-  verification_status: string
   profile_complete: boolean
 }
 

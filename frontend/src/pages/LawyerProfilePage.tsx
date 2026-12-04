@@ -1,4 +1,4 @@
-import { Info, Save, ShieldCheck } from "lucide-react"
+import { Save } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 
 import { ErrorState, LoadingSkeleton } from "@/components/common/States"
@@ -11,15 +11,8 @@ import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { useAsync } from "@/hooks/useAsync"
 import { ApiError } from "@/lib/api"
-import { getLawyerProfile, submitLawyerVerification, updateLawyerProfile } from "@/lib/cases"
+import { getLawyerProfile, updateLawyerProfile } from "@/lib/cases"
 import type { LawyerProfile } from "@/lib/types"
-
-const VERIFICATION_META: Record<string, { label: string; variant: "outline" | "warning" | "success" | "destructive" }> = {
-  UNVERIFIED: { label: "Unverified", variant: "outline" },
-  PENDING: { label: "Pending review", variant: "warning" },
-  VERIFIED: { label: "Verified", variant: "success" },
-  REJECTED: { label: "Rejected", variant: "destructive" },
-}
 
 interface FormState {
   full_name: string
@@ -94,7 +87,6 @@ export function LawyerProfilePage() {
   }
 
   const profile = state.data
-  const status = VERIFICATION_META[profile.verification_status] ?? VERIFICATION_META.UNVERIFIED
 
   function update<K extends keyof FormState>(key: K, value: string) {
     setForm((previous) => (previous ? { ...previous, [key]: value } : previous))
@@ -129,21 +121,6 @@ export function LawyerProfilePage() {
     }
   }
 
-  async function submitForVerification() {
-    setBusy(true)
-    setError(null)
-    setFeedback(null)
-    try {
-      await submitLawyerVerification()
-      setFeedback("Verification submission recorded.")
-      refresh()
-    } catch (caught) {
-      setError(caught instanceof ApiError ? caught.message : "Could not submit for verification.")
-    } finally {
-      setBusy(false)
-    }
-  }
-
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -154,25 +131,11 @@ export function LawyerProfilePage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          <Badge variant={status.variant}>{status.label}</Badge>
           <Badge variant={profile.profile_complete ? "success" : "outline"}>
             {profile.profile_complete ? "Profile complete" : "Profile incomplete"}
           </Badge>
         </div>
       </div>
-
-      <Alert variant="info">
-        <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <div>
-          <AlertTitle>Verification is recorded only, not reviewed</AlertTitle>
-          <AlertDescription>
-            There is no bar-registry check or human review workflow yet. Submitting marks your
-            profile as “Pending review” for later processing and the platform does not claim your
-            credentials are verified.
-            {profile.verification_notes ? ` ${profile.verification_notes}` : ""}
-          </AlertDescription>
-        </div>
-      </Alert>
 
       {error ? (
         <Alert variant="destructive">
@@ -264,7 +227,7 @@ export function LawyerProfilePage() {
             <Label htmlFor="consultation_modes">Consultation modes</Label>
             <Input
               id="consultation_modes"
-              placeholder="video, phone, in-person"
+              placeholder="phone, in-person, chat"
               value={form.consultation_modes}
               onChange={(event) => update("consultation_modes", event.target.value)}
             />
@@ -290,11 +253,7 @@ export function LawyerProfilePage() {
         </CardContent>
       </Card>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Button variant="outline" disabled={busy} onClick={() => void submitForVerification()}>
-          <ShieldCheck className="size-4" aria-hidden="true" />
-          Submit for verification
-        </Button>
+      <div className="flex flex-wrap items-center justify-end gap-3">
         <Button disabled={busy} onClick={() => void save()}>
           <Save className="size-4" aria-hidden="true" />
           Save profile

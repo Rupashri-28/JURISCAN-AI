@@ -1,7 +1,7 @@
 # JurisScan-AI ML training/inference extras.
 #
 # NOT part of the backend runtime (backend/requirements.txt). Install only when
-# running scripts/validate_dataset.py, scripts/train_inlegalbert.py,
+# running scripts/train_inlegalbert.py, scripts/baseline_tfidf.py,
 # scripts/evaluate_inlegalbert.py or the app.ml inference wrappers:
 #
 #   pip install -r backend/requirements-ml.txt

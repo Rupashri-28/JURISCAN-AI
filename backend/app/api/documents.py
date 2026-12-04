@@ -21,7 +21,6 @@ from app.models import (
     Clause,
     Company,
     Document,
-    LawyerProfile,
     RiskFinding,
     User,
 )
@@ -151,6 +150,8 @@ def _finding_payload(finding: RiskFinding, clause: Clause | None) -> dict:
         "description": finding.description,
         "recommendation": finding.recommendation,
         "citation": finding.citation,
+        "source": finding.source or "RULE",
+        "model_confidence": finding.model_confidence,
         "requires_review": finding.requires_review,
         "review_reason": finding.review_reason,
         "ocr_confidence": finding.ocr_confidence,
@@ -173,6 +174,7 @@ def _analysis_payload(analysis: Analysis, clauses_by_id: dict[int, Clause]) -> d
         "risk_score": analysis.risk_score,
         "safety_score": _safety_score(analysis.risk_score),
         "summary": analysis.summary,
+        "ml_metadata": analysis.ml_metadata,
         "started_at": analysis.started_at,
         "completed_at": analysis.completed_at,
         "created_at": analysis.created_at,
@@ -292,27 +294,17 @@ def _shared_document_ids(user: User):
     posted or are the assigned lawyer for. This is the authorization rule that
     lets an accepted lawyer open a client's attached documents without granting
     access to any other document.
-
-    An assigned lawyer must still be verified: losing verification must revoke
-    access to the client's confidential evidence immediately, without waiting
-    for the case to be reassigned.
     """
 
-    assigned = Case.assigned_lawyer_id == user.id
-    if user.role == "lawyer":
-        assigned = and_(
-            assigned,
-            select(LawyerProfile.id)
-            .where(
-                LawyerProfile.user_id == user.id,
-                LawyerProfile.verification_status == "VERIFIED",
-            )
-            .exists(),
-        )
     return (
         select(CaseDocument.document_id)
         .join(Case, Case.id == CaseDocument.case_id)
-        .where(or_(Case.posted_by_user_id == user.id, assigned))
+        .where(
+            or_(
+                Case.posted_by_user_id == user.id,
+                Case.assigned_lawyer_id == user.id,
+            )
+        )
     )
 
 
@@ -653,7 +645,13 @@ def overview_stats(db: DbSession, user: CurrentUser) -> dict:
     high_risk_findings = sum(
         1 for finding in findings if finding.severity in ("HIGH", "CRITICAL")
     )
-    category_counter = Counter(RULE_CATEGORY.get(finding.rule_code, "Other") for finding in findings)
+    category_counter = Counter(
+        RULE_CATEGORY.get(
+            finding.rule_code,
+            "ML-flagged (unverified)" if finding.source == "ML" else "Other",
+        )
+        for finding in findings
+    )
     category_counts = [
         {"category": category, "count": count}
         for category, count in category_counter.most_common()

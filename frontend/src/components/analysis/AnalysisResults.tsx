@@ -327,6 +327,16 @@ export function AnalysisResults({
                             Reference: {finding.citation}
                           </p>
                         ) : null}
+                        <p className="text-xs text-muted-foreground">
+                          Source:{" "}
+                          {finding.source === "ML"
+                            ? `InLegalBERT machine-learning prediction${
+                                finding.model_confidence != null
+                                  ? ` (${Math.round(finding.model_confidence * 100)}% confidence)`
+                                  : ""
+                              }; not counted in the risk score`
+                            : "rule-based baseline"}
+                        </p>
                         {finding.rule_code ? (
                           <span className="w-fit rounded border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                             {finding.rule_code}

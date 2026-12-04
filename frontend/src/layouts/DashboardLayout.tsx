@@ -3,7 +3,6 @@ import { useState } from "react"
 import { Outlet, useLocation, useNavigate } from "react-router-dom"
 
 import { Brand } from "@/components/layout/Brand"
-import { ConnectionStatus } from "@/components/layout/ConnectionStatus"
 import { Sidebar } from "@/components/layout/Sidebar"
 import { ThemeToggle } from "@/components/layout/ThemeToggle"
 import { Badge } from "@/components/ui/badge"
@@ -150,7 +149,6 @@ export function DashboardLayout() {
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <ConnectionStatus compact />
             <ThemeToggle />
             <DashboardAccountMenu />
           </div>

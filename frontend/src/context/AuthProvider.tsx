@@ -4,6 +4,7 @@ import type { ReactNode } from "react"
 import { ApiError, getAuthToken, setAuthToken } from "@/lib/api"
 import {
   AuthContext,
+  adminLoginAccount,
   fetchCurrentUser,
   loginAccount,
   logoutAccount,
@@ -55,6 +56,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     const current = await loginAccount(email, password)
+    setUser(current)
+    setStatus("authenticated")
+    return current
+  }, [])
+
+  const adminLogin = useCallback(async (username: string, password: string) => {
+    const current = await adminLoginAccount(username, password)
     setUser(current)
     setStatus("authenticated")
     return current
@@ -114,8 +122,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [status, refresh])
 
   const value = useMemo(
-    () => ({ user, status, login, register, logout, refresh }),
-    [user, status, login, register, logout, refresh],
+    () => ({
+      user,
+      status,
+      login,
+      adminLogin,
+      register,
+      logout,
+      endSession: clearSession,
+      refresh,
+    }),
+    [user, status, login, adminLogin, register, logout, clearSession, refresh],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

@@ -19,7 +19,7 @@ from app.api.deps import get_current_user
 from app.config import settings
 from app.core.database import SessionLocal
 from app.core.security import create_access_token
-from app.models import LawyerProfile, User
+from app.models import Case, LawyerProfile, User
 
 CASE_PAYLOAD = {
     "title": "Boundary dispute with neighbour",
@@ -30,7 +30,7 @@ CASE_PAYLOAD = {
 
 
 def _make_user(
-    role: str, name: str, verification_status: str | None = "VERIFIED"
+    role: str, name: str, with_profile: bool = True
 ) -> User:
     db = SessionLocal()
     try:
@@ -42,11 +42,9 @@ def _make_user(
         )
         db.add(user)
         db.flush()
-        if role == "lawyer" and verification_status is not None:
+        if role == "lawyer" and with_profile:
             db.add(
-                LawyerProfile(
-                    user_id=user.id, verification_status=verification_status
-                )
+                LawyerProfile(user_id=user.id)
             )
         db.commit()
         db.refresh(user)
@@ -352,16 +350,16 @@ def test_revoked_token_disconnects_existing_websocket(
         _close(websocket)
 
 
-def test_revoked_verification_blocks_realtime_messages(
+def test_reassignment_blocks_realtime_messages_from_previous_lawyer(
     client: TestClient, login
 ):
     _client_user, lawyer, case_id = _assigned_case(client, login)
+    replacement = _make_user("lawyer", "realtime-replacement-lawyer")
     websocket = _open(client, case_id, lawyer)
     try:
         db = SessionLocal()
         try:
-            profile = db.query(LawyerProfile).filter_by(user_id=lawyer.id).one()
-            profile.verification_status = "PENDING"
+            db.get(Case, case_id).assigned_lawyer_id = replacement.id
             db.commit()
         finally:
             db.close()

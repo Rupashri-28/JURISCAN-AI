@@ -1,14 +1,26 @@
 #!/usr/bin/env python3
-"""Validate the JurisScan-AI pilot dataset (structural checks only).
+"""Validate a JurisScan-AI clause dataset (v0.1 pilot or v0.2 annotation schema).
 
-This script never modifies the dataset. It fails with a non-zero exit code and a
-clear error list when the data is structurally invalid. It is deliberately
-independent of the model/training code so validation can run with only the
-Python standard library.
+The schema version is detected from the records (``schema_version`` present ->
+v0.2). The script never modifies the dataset, uses only the Python standard
+library, and exits non-zero when the data is invalid.
 
-Example
--------
+v0.2 checks (docs/DATASET_SCHEMA_v0.2.md):
+* every record against the schema (fields, enums, pseudonymous ids),
+* label consistency (risk_type vs risk_level, legal reference status,
+  final labels vs annotations and adjudication status),
+* dataset level: unique ids, identical text with conflicting labels,
+  per-document consistency of contract type / source / jurisdiction,
+* annotation statistics (status counts, inter-annotator agreement and
+  Cohen's kappa on doubly annotated records),
+* label coverage of the trainable records and, with ``--check-readiness``,
+  the minimum counts recommended for reliable training.
+
+Examples
+--------
     python scripts/validate_dataset.py --data data/jurisscan_pilot_v0.1.jsonl
+    python scripts/validate_dataset.py --data data/jurisscan_pilot_v0.2_converted.jsonl
+    python scripts/validate_dataset.py --data data/<real>.jsonl --check-readiness
 """
 
 from __future__ import annotations
@@ -33,6 +45,19 @@ from app.ml.data import (  # noqa: E402
     NULLABLE_FIELDS,
     REQUIRED_FIELDS,
 )
+from app.ml.schema import (  # noqa: E402
+    GOLD_STATUSES,
+    SCHEMA_VERSION,
+    is_trainable,
+    validate_record,
+)
+from app.ml.splits import normalize_text  # noqa: E402
+
+# Planning targets from the training-readiness audit (not measured values):
+# enough examples that per-class test metrics have usable confidence intervals.
+READINESS_MIN_PER_CATEGORY = 150
+READINESS_MIN_PER_RISK = 1000
+READINESS_MIN_PER_CATEGORY_RISK_CELL = 20
 
 DEFAULT_DATA = _REPO_ROOT / "data" / "jurisscan_pilot_v0.1.jsonl"
 
@@ -177,6 +202,217 @@ def validate(records: list[dict]) -> dict:
     }
 
 
+def cohen_kappa(pairs: list[tuple[str, str]]) -> float | None:
+    """Cohen's kappa for two raters; None when undefined."""
+
+    if not pairs:
+        return None
+    n = len(pairs)
+    observed = sum(1 for a, b in pairs if a == b) / n
+    first = Counter(a for a, _ in pairs)
+    second = Counter(b for _, b in pairs)
+    expected = sum(first[k] * second.get(k, 0) for k in first) / (n * n)
+    if expected >= 1.0:
+        return None
+    return round((observed - expected) / (1 - expected), 4)
+
+
+def validate_v02(
+    records: list[dict],
+    *,
+    require_full_coverage: bool = False,
+    check_readiness: bool = False,
+) -> dict:
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    for record in records:
+        record_errors, record_warnings = validate_record(record)
+        errors.extend(record_errors)
+        warnings.extend(record_warnings)
+
+    ids = [r.get("id") for r in records]
+    id_counts = Counter(ids)
+    duplicate_ids = sorted(str(i) for i, c in id_counts.items() if c > 1)
+    if duplicate_ids:
+        errors.append(f"duplicate id(s): {duplicate_ids}")
+
+    # Identical text must carry identical final labels.
+    by_text: dict[str, list[dict]] = {}
+    for record in records:
+        by_text.setdefault(normalize_text(record.get(TEXT_FIELD)), []).append(record)
+    duplicate_texts = 0
+    for group in by_text.values():
+        if len(group) < 2:
+            continue
+        duplicate_texts += len(group) - 1
+        labels = {(r.get("clause_category"), r.get("risk_level")) for r in group}
+        members = [str(r.get("id")) for r in group]
+        if len(labels) > 1:
+            errors.append(f"identical clause text with conflicting labels: {members}")
+        docs = {r.get("source_document_id") for r in group}
+        if len(docs) > 1:
+            warnings.append(
+                f"identical clause text in {len(docs)} source documents {members}; "
+                "the split keeps them together"
+            )
+
+    # Document-level attributes must agree within a source document.
+    documents: dict[str, list[dict]] = {}
+    for record in records:
+        documents.setdefault(str(record.get("source_document_id")), []).append(record)
+    for doc_id, members in documents.items():
+        for field in ("contract_type", "generation_source", "jurisdiction"):
+            values = {m.get(field) for m in members}
+            if len(values) > 1:
+                errors.append(f"source_document_id {doc_id!r} mixes {field} values {sorted(map(str, values))}")
+
+    trainable = [r for r in records if is_trainable(r)]
+    status_counts = Counter((r.get("adjudication") or {}).get("status") for r in records)
+    annotator_counts = Counter(
+        a.get("annotator_id")
+        for r in records
+        for a in (r.get("annotations") or [])
+        if isinstance(a, dict)
+    )
+
+    agreement: dict = {}
+    for field in ("clause_category", "risk_level"):
+        pairs = []
+        for r in records:
+            humans = [
+                a for a in (r.get("annotations") or [])
+                if isinstance(a, dict) and a.get("annotator_type") != "MACHINE"
+            ]
+            if len(humans) >= 2:
+                pairs.append((str(humans[0].get(field)), str(humans[1].get(field))))
+        agreement[field] = {
+            "doubly_annotated_records": len(pairs),
+            "percent_agreement": round(sum(a == b for a, b in pairs) / len(pairs), 4) if pairs else None,
+            "cohen_kappa_first_two_annotators": cohen_kappa(pairs),
+        }
+
+    category_counter = Counter(str(r.get("clause_category")) for r in trainable)
+    risk_counter = Counter(str(r.get("risk_level")) for r in trainable)
+    cells = Counter((str(r.get("clause_category")), str(r.get("risk_level"))) for r in trainable)
+    missing_categories = sorted(set(CLAUSE_CATEGORIES) - set(category_counter))
+    missing_risks = sorted(set(RISK_LABELS) - set(risk_counter))
+    coverage_messages = []
+    if not trainable:
+        coverage_messages.append(
+            "no trainable records (all are UNREVIEWED, PENDING or DISPUTED)"
+        )
+    if missing_categories:
+        coverage_messages.append(
+            f"{len(missing_categories)} of {len(CLAUSE_CATEGORIES)} categories have no trainable record"
+        )
+    if missing_risks:
+        coverage_messages.append(f"risk levels with no trainable record: {missing_risks}")
+    (errors if require_full_coverage else warnings).extend(coverage_messages)
+
+    shortfalls = {
+        "categories_below_min": {
+            c: category_counter.get(c, 0)
+            for c in CLAUSE_CATEGORIES
+            if category_counter.get(c, 0) < READINESS_MIN_PER_CATEGORY
+        },
+        "risk_levels_below_min": {
+            r: risk_counter.get(r, 0)
+            for r in RISK_LABELS
+            if risk_counter.get(r, 0) < READINESS_MIN_PER_RISK
+        },
+        "category_risk_cells_below_min": sum(
+            1
+            for c in CLAUSE_CATEGORIES
+            for r in RISK_LABELS
+            if cells.get((c, r), 0) < READINESS_MIN_PER_CATEGORY_RISK_CELL
+        ),
+    }
+    ready = not any(
+        (shortfalls["categories_below_min"], shortfalls["risk_levels_below_min"],
+         shortfalls["category_risk_cells_below_min"])
+    )
+    if check_readiness and not ready:
+        errors.append(
+            "dataset is below the training-readiness targets "
+            f"({len(shortfalls['categories_below_min'])} categories < {READINESS_MIN_PER_CATEGORY}, "
+            f"{len(shortfalls['risk_levels_below_min'])} risk levels < {READINESS_MIN_PER_RISK}, "
+            f"{shortfalls['category_risk_cells_below_min']} category x risk cells < "
+            f"{READINESS_MIN_PER_CATEGORY_RISK_CELL})"
+        )
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "record_count": len(records),
+        "unique_ids": not duplicate_ids,
+        "duplicate_ids": duplicate_ids,
+        "source_documents": len(documents),
+        "exact_duplicate_clause_texts": duplicate_texts,
+        "adjudication_status_counts": dict(sorted((str(k), v) for k, v in status_counts.items())),
+        "trainable_records": len(trainable),
+        "gold_eligible_records": sum(
+            1 for r in trainable
+            if (r.get("adjudication") or {}).get("status") in GOLD_STATUSES
+            and r.get("generation_source") != "SYNTHETIC_AI"
+        ),
+        "annotators": len(annotator_counts),
+        "annotations_per_annotator": dict(sorted((str(k), v) for k, v in annotator_counts.items())),
+        "agreement": agreement,
+        "category_counts_trainable": dict(sorted(category_counter.items())),
+        "risk_counts_trainable": dict(sorted(risk_counter.items())),
+        "missing_expected_categories": missing_categories,
+        "missing_expected_risks": missing_risks,
+        "readiness": {
+            "targets": {
+                "min_per_category": READINESS_MIN_PER_CATEGORY,
+                "min_per_risk": READINESS_MIN_PER_RISK,
+                "min_per_category_risk_cell": READINESS_MIN_PER_CATEGORY_RISK_CELL,
+            },
+            "meets_targets": ready,
+            **shortfalls,
+        },
+        "label_fields": dict(LABEL_FIELDS),
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def _print_report_v02(report: dict) -> None:
+    print(f"Schema:             v{report['schema_version']}")
+    print(f"Records:            {report['record_count']} ({report['source_documents']} source documents)")
+    print(f"Unique IDs:         {report['unique_ids']}")
+    print(f"Adjudication:       {report['adjudication_status_counts']}")
+    print(f"Trainable records:  {report['trainable_records']} (gold-eligible: {report['gold_eligible_records']})")
+    print(f"Annotators:         {report['annotators']}")
+    for field, stats in report["agreement"].items():
+        print(f"Agreement {field:16s} n={stats['doubly_annotated_records']} "
+              f"agree={stats['percent_agreement']} kappa={stats['cohen_kappa_first_two_annotators']}")
+    print(f"Exact dup texts:    {report['exact_duplicate_clause_texts']}")
+    print(f"Categories (trainable): {25 - len(report['missing_expected_categories'])}/25")
+    print(f"Risk (trainable):   {report['risk_counts_trainable']}")
+    readiness = report["readiness"]
+    print(f"Readiness targets met: {readiness['meets_targets']} "
+          f"({len(readiness['categories_below_min'])} categories, "
+          f"{len(readiness['risk_levels_below_min'])} risk levels, "
+          f"{readiness['category_risk_cells_below_min']} cells below target)")
+    _print_messages(report)
+
+
+def _print_messages(report: dict) -> None:
+    if report["warnings"]:
+        print(f"\nWarnings ({len(report['warnings'])}):")
+        for warning in report["warnings"][:50]:
+            print(f"  - {warning}")
+        if len(report["warnings"]) > 50:
+            print(f"  ... {len(report['warnings']) - 50} more (see --report)")
+    if report["errors"]:
+        print(f"\nERRORS ({len(report['errors'])}):")
+        for error in report["errors"]:
+            print(f"  - {error}")
+    else:
+        print("\nOK: dataset passed all checks.")
+
+
 def _print_report(report: dict) -> None:
     print(f"Records:            {report['record_count']}")
     print(f"Unique IDs:         {report['unique_ids']}")
@@ -192,16 +428,7 @@ def _print_report(report: dict) -> None:
     for risk, count in report["risk_counts"].items():
         print(f"  {risk:8s} {count}")
 
-    if report["warnings"]:
-        print(f"\nWarnings ({len(report['warnings'])}):")
-        for warning in report["warnings"]:
-            print(f"  - {warning}")
-    if report["errors"]:
-        print(f"\nERRORS ({len(report['errors'])}):")
-        for error in report["errors"]:
-            print(f"  - {error}")
-    else:
-        print("\nOK: dataset passed all structural checks.")
+    _print_messages(report)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -209,6 +436,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data", default=str(DEFAULT_DATA), help="Path to the JSONL dataset.")
     parser.add_argument("--report", default=None, help="Optional path to write a JSON report.")
     parser.add_argument("--quiet", action="store_true", help="Only print the final status line.")
+    parser.add_argument("--require-full-coverage", action="store_true",
+                        help="v0.2: fail if any category or risk level has no trainable record.")
+    parser.add_argument("--check-readiness", action="store_true",
+                        help="v0.2: fail if trainable counts are below the training-readiness targets.")
     args = parser.parse_args(argv)
 
     path = Path(args.data)
@@ -217,7 +448,18 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     records, parse_errors = _parse_jsonl(path)
-    report = validate(records)
+    versions = {r.get("schema_version") for r in records}
+    is_v02 = any(v is not None for v in versions)
+    if is_v02:
+        report = validate_v02(
+            records,
+            require_full_coverage=args.require_full_coverage,
+            check_readiness=args.check_readiness,
+        )
+        if None in versions:
+            report["errors"].insert(0, "dataset mixes v0.1 records (no schema_version) with v0.2 records")
+    else:
+        report = validate(records)
     report["errors"] = parse_errors + report["errors"]
 
     if args.report:
@@ -228,6 +470,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.quiet:
         print("FAIL" if report["errors"] else "OK")
+    elif is_v02:
+        _print_report_v02(report)
     else:
         _print_report(report)
 

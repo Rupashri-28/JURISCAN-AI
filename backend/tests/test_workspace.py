@@ -21,7 +21,7 @@ The Supplier shall indemnify the Customer against all losses without any cap.
 
 
 def _make_user(
-    role: str, name: str, verification_status: str | None = "VERIFIED"
+    role: str, name: str, with_profile: bool = True
 ) -> User:
     db = SessionLocal()
     try:
@@ -33,11 +33,9 @@ def _make_user(
         )
         db.add(user)
         db.flush()
-        if role == "lawyer" and verification_status is not None:
+        if role == "lawyer" and with_profile:
             db.add(
-                LawyerProfile(
-                    user_id=user.id, verification_status=verification_status
-                )
+                LawyerProfile(user_id=user.id)
             )
         db.commit()
         db.refresh(user)
@@ -69,7 +67,7 @@ def _create_case(client, **overrides):
 
 
 def _make_lawyer(client, login, name, **profile):
-    lawyer = _make_user("lawyer", name, verification_status=None)
+    lawyer = _make_user("lawyer", name, with_profile=False)
     login(lawyer)
     data = {
         "bar_registration_number": f"BAR-{name}",
@@ -78,23 +76,13 @@ def _make_lawyer(client, login, name, **profile):
         "practice_areas": ["property"],
         "languages": ["English"],
         "location": "Pune",
-        "consultation_modes": ["video"],
+        "consultation_modes": ["chat"],
         "bio": "Property litigation.",
     }
     data.update(profile)
     response = client.put("/api/lawyer/profile", json=data)
     assert response.status_code == 200, response.text
     return lawyer
-
-
-def _verify(user_id: int) -> None:
-    db = SessionLocal()
-    try:
-        profile = db.query(LawyerProfile).filter_by(user_id=user_id).one()
-        profile.verification_status = "VERIFIED"
-        db.commit()
-    finally:
-        db.close()
 
 
 def _assigned_case(client, login):
@@ -125,7 +113,7 @@ def test_lawyer_directory_lists_and_filters(client, login):
         practice_areas=["property"],
         location="Pune",
         years_experience=10,
-        consultation_modes=["video", "phone"],
+        consultation_modes=["chat", "phone"],
     )
     lawyer_b = _make_lawyer(
         client,
@@ -168,20 +156,19 @@ def test_lawyer_directory_lists_and_filters(client, login):
     assert detail.json()["practice_areas"] == ["property"]
 
 
-def test_lawyer_directory_verified_filter_and_ordering(client, login):
-    client_user = _make_user("individual", "dir-verified-client")
+def test_lawyer_directory_orders_by_experience_without_verification(client, login):
+    client_user = _make_user("individual", "dir-order-client")
     junior = _make_lawyer(client, login, "dir-junior", years_experience=3)
     senior = _make_lawyer(client, login, "dir-senior", years_experience=20)
-    _verify(senior.id)
 
     login(client_user)
-    verified = client.get("/api/lawyers?verified_only=true").json()
-    assert verified["total"] == 1
-    assert verified["items"][0]["user_id"] == senior.id
-
-    ordered = client.get("/api/lawyers").json()["items"]
-    assert [entry["user_id"] for entry in ordered][0] == senior.id
-    assert junior.id in {entry["user_id"] for entry in ordered}
+    listing = client.get("/api/lawyers").json()
+    assert [entry["user_id"] for entry in listing["items"]] == [senior.id, junior.id]
+    assert all("verification_status" not in entry for entry in listing["items"])
+    # A stale client sending the removed filter is simply ignored.
+    assert client.get("/api/lawyers?verified_only=true").json()["total"] == 2
+    detail = client.get(f"/api/lawyers/{senior.id}").json()
+    assert "verification_status" not in detail
 
 
 def test_lawyer_directory_unknown_returns_404(client, login):
@@ -281,7 +268,7 @@ def test_appointment_propose_confirm_cancel(client, login):
         json={
             "scheduled_at": "2030-01-01T10:00:00+00:00",
             "duration_minutes": 30,
-            "mode": "video",
+            "mode": "phone",
         },
     )
     assert proposed.status_code == 201
@@ -356,7 +343,7 @@ def test_client_overview_reports_real_counts(client, login):
     client.post(f"/api/cases/{case_c}/accept")
     appointment_id = client.post(
         f"/api/cases/{case_c}/appointments",
-        json={"scheduled_at": "2030-05-01T09:00:00+00:00", "mode": "video"},
+        json={"scheduled_at": "2030-05-01T09:00:00+00:00", "mode": "phone"},
     ).json()[0]["id"]
 
     login(client_user)
@@ -471,7 +458,7 @@ def test_end_to_end_client_lawyer_workflow(client, login):
         json={
             "scheduled_at": "2030-06-01T10:00:00+00:00",
             "duration_minutes": 45,
-            "mode": "video",
+            "mode": "phone",
         },
     ).json()[0]["id"]
     login(client_user)

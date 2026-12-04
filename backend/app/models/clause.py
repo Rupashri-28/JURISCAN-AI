@@ -38,6 +38,10 @@ class Clause(Base, TimestampMixin):
     page_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     clause_type: Mapped[str | None] = mapped_column(String(64), nullable=True)
     risk_level: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # InLegalBERT predictions for this clause (labels, confidences, checkpoint
+    # and whether they were applied). Rule-derived clause_type/risk_level above
+    # are never overwritten by the model.
+    ml_predictions: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     # Hierarchy and structural metadata
     label: Mapped[str | None] = mapped_column(String(128), nullable=True)

@@ -5,7 +5,6 @@
 
 export const CONSULTATION_MODE_OPTIONS = [
   { value: "all", label: "Any format" },
-  { value: "video", label: "Video call" },
   { value: "phone", label: "Phone" },
   { value: "in-person", label: "In person" },
   { value: "chat", label: "Chat" },
@@ -25,7 +24,6 @@ export interface LawyerSearchQuery {
   location?: string
   min_experience?: number
   consultation_mode?: string
-  verified_only?: boolean
   limit?: number
   offset?: number
 }
@@ -43,23 +41,9 @@ export function buildLawyerSearch(query: LawyerSearchQuery): string {
   if (query.min_experience !== undefined && query.min_experience > 0) {
     search.set("min_experience", String(query.min_experience))
   }
-  if (query.verified_only) search.set("verified_only", "true")
   if (query.limit !== undefined) search.set("limit", String(query.limit))
   if (query.offset !== undefined) search.set("offset", String(query.offset))
   return search.toString()
-}
-
-export function verificationLabel(status: string): string {
-  switch (status) {
-    case "VERIFIED":
-      return "Verified"
-    case "PENDING":
-      return "Pending review"
-    case "REJECTED":
-      return "Rejected"
-    default:
-      return "Unverified"
-  }
 }
 
 export function consultationModeLabel(value: string): string {

@@ -6,7 +6,10 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.logging import logger
-from app.services.document_crypto import DocumentEncryptionError
+from app.services.document_crypto import (
+    DocumentEncryptionConfigError,
+    DocumentEncryptionError,
+)
 
 
 class AppError(Exception):
@@ -101,12 +104,25 @@ def register_exception_handlers(app: FastAPI) -> None:
     async def validation_error_handler(
         request: Request, exc: RequestValidationError
     ) -> JSONResponse:
+        errors = exc.errors()
+        messages = []
+        for err in errors:
+            msg = err.get("msg", "")
+            if msg.startswith("Value error, "):
+                msg = msg[len("Value error, ") :]
+            loc = err.get("loc", ())
+            field = str(loc[-1]) if loc and loc[-1] != "body" else ""
+            if field and not msg.lower().startswith(field.lower()):
+                messages.append(f"{field.replace('_', ' ').capitalize()}: {msg}")
+            else:
+                messages.append(msg)
+        main_message = "; ".join(messages) if messages else "Request validation failed."
         return JSONResponse(
             status_code=422,
             content=_error_body(
                 "validation_error",
-                "Request validation failed.",
-                details=_safe_validation_details(exc.errors()),
+                main_message,
+                details=_safe_validation_details(errors),
             ),
         )
 
@@ -118,6 +134,26 @@ def register_exception_handlers(app: FastAPI) -> None:
         return JSONResponse(
             status_code=exc.status_code,
             content=_error_body("http_error", content),
+        )
+
+    @app.exception_handler(DocumentEncryptionConfigError)
+    async def document_encryption_config_error_handler(
+        request: Request, exc: DocumentEncryptionConfigError
+    ) -> JSONResponse:
+        # A missing or malformed key ring is an operator problem; reporting it
+        # as "could not be decrypted" sends people hunting for corrupt data.
+        logger.error(
+            "Document encryption is not configured (%s): set "
+            "DOCUMENT_ENCRYPTION_KEYS and DOCUMENT_ENCRYPTION_ACTIVE_KEY_ID.",
+            request.url.path,
+        )
+        return JSONResponse(
+            status_code=503,
+            content=_error_body(
+                "document_encryption_unavailable",
+                "Document storage is not available: the server's document "
+                "encryption keys are not configured.",
+            ),
         )
 
     @app.exception_handler(DocumentEncryptionError)

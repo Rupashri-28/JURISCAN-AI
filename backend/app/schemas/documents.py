@@ -43,6 +43,7 @@ class ClauseRead(ORMModel, Timestamped):
     page_number: int | None = None
     clause_type: str | None = None
     risk_level: str | None = None
+    ml_predictions: dict | None = None
     label: str | None = None
     level: int = 1
     parent_id: int | None = None
@@ -61,6 +62,8 @@ class RiskFindingRead(ORMModel, Timestamped):
     requires_review: bool = False
     review_reason: str | None = None
     ocr_confidence: float | None = None
+    source: str = "RULE"
+    model_confidence: float | None = None
     clause_number: int | None = None
     clause_heading: str | None = None
     clause_page: int | None = None
@@ -76,6 +79,7 @@ class AnalysisRead(ORMModel, Timestamped):
     risk_score: float | None = None
     safety_score: float | None = None
     summary: str | None = None
+    ml_metadata: dict | None = None
     started_at: datetime | None = None
     completed_at: datetime | None = None
 

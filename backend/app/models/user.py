@@ -1,4 +1,16 @@
-from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Integer, String, text
+from datetime import datetime
+
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    false,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -11,6 +23,10 @@ USER_ROLES = ("individual", "company", "lawyer", "admin")
 # Role inside a company team. ``company_role`` is null for non-company accounts
 # and is always enforced server-side; it is independent of ``role`` above.
 COMPANY_ROLES = ("COMPANY_ADMIN", "MANAGER", "MEMBER", "VIEWER")
+
+# Platform approval of self-registered lawyer and company accounts. Existing
+# accounts and every other role are APPROVED; see app/services/account_access.py.
+ACCOUNT_STATUSES = ("PENDING", "APPROVED", "REJECTED")
 
 
 class User(Base, TimestampMixin):
@@ -49,6 +65,20 @@ class User(Base, TimestampMixin):
     )
     company_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
+    account_status: Mapped[str] = mapped_column(
+        String(16), default="APPROVED", server_default="APPROVED", nullable=False
+    )
+    # Reason an administrator gave when rejecting (or approving) the account.
+    account_review_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    account_reviewed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Set for a bootstrap credential (the development ADMIN account); every
+    # endpoint except the session ones refuses to work until it is changed.
+    must_change_password: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+
     documents: Mapped[list["Document"]] = relationship(
         back_populates="user", passive_deletes=True
     )
@@ -67,6 +97,10 @@ class User(Base, TimestampMixin):
             "company_role IS NULL OR company_role IN "
             "('COMPANY_ADMIN', 'MANAGER', 'MEMBER', 'VIEWER')",
             name="ck_users_company_role",
+        ),
+        CheckConstraint(
+            "account_status IN ('PENDING', 'APPROVED', 'REJECTED')",
+            name="ck_users_account_status",
         ),
     )
 

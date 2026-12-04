@@ -21,8 +21,6 @@ from app.api.deps import (
     CurrentUser,
     DbSession,
     LawyerUser,
-    VerifiedLawyerUser,
-    ensure_verified_lawyer,
 )
 from app.core.exceptions import (
     ConflictError,
@@ -265,15 +263,10 @@ def _ensure_viewable(db: DbSession, case: Case, user: User) -> None:
     """Raise unless the user may see the case.
 
     Allowed: the client who posted it, the assigned lawyer, or any lawyer while
-    the case is still OPEN (the available-cases marketplace). An assigned lawyer
-    must still be verified, so revoking verification immediately removes access
-    to the client's confidential case detail.
+    the case is still OPEN (the available-cases marketplace).
     """
 
-    if user.id == case.posted_by_user_id:
-        return
-    if user.id == case.assigned_lawyer_id:
-        ensure_verified_lawyer(db, user)
+    if user.id in (case.posted_by_user_id, case.assigned_lawyer_id):
         return
     if user.role == "lawyer" and case.status == "OPEN":
         return
@@ -680,7 +673,7 @@ def _record(db: DbSession, *, case_id: int, user: User, action: str, detail: str
 
 
 @router.post("/cases/{case_id}/accept", response_model=CaseDetail)
-def accept_case(db: DbSession, user: VerifiedLawyerUser, case_id: int) -> dict:
+def accept_case(db: DbSession, user: LawyerUser, case_id: int) -> dict:
     case = _load_case(db, case_id)
     if case is None:
         raise NotFoundError(
@@ -794,7 +787,7 @@ def reject_case(
 
 @router.post("/cases/{case_id}/request-info", response_model=CaseDetail)
 def request_case_info(
-    db: DbSession, user: VerifiedLawyerUser, case_id: int, payload: CaseDecisionCreate
+    db: DbSession, user: LawyerUser, case_id: int, payload: CaseDecisionCreate
 ) -> dict:
     case = _load_case(db, case_id)
     if case is None:
@@ -937,13 +930,6 @@ def _ensure_case_party(db: DbSession, case: Case, user: User) -> None:
             "This case has no assigned lawyer yet.",
             code="case_not_assigned",
         )
-    # The client always keeps access. A lawyer whose verification was revoked
-    # loses access to party-only resources even while still assigned.
-    if (
-        user.id == case.assigned_lawyer_id
-        and user.id != case.posted_by_user_id
-    ):
-        ensure_verified_lawyer(db, user)
 
 
 def _unread_messages(db: DbSession, case_id: int, user_id: int) -> int:
@@ -1336,7 +1322,6 @@ def create_case_clarification(
 
     # An interested lawyer asks or follows up on their own thread only.
     if user.role == "lawyer":
-        ensure_verified_lawyer(db, user)
         if case.assigned_lawyer_id is not None:
             raise ConflictError(
                 "This case is already assigned; continue in the case workspace.",

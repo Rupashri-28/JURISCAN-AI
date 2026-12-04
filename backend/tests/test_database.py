@@ -130,4 +130,6 @@ def test_all_tables_registered():
         "user_settings",
         "companies",
         "company_invitations",
+        "password_reset_codes",
+        "admin_audit_logs",
     }
