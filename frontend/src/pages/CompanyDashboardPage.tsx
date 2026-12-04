@@ -347,12 +347,12 @@ export function CompanyDashboardPage() {
       <Alert variant="info">
         <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <div>
-          <AlertTitle>Company &amp; team features are not implemented yet</AlertTitle>
+          <AlertTitle>Company workspace</AlertTitle>
           <AlertDescription>
-            The backend has no organisation, team or audit-log model, so there is no separate
-            company dataset. The figures below are the current workspace&apos;s real data from the
-            single shared account, shown as a UI preview only — they are not scoped to a company.
-            Team Management, Audit Reports and role permissions are placeholders.
+            Contracts uploaded by your team belong to this company workspace and are protected by
+            company roles (Admin, Manager, Member, Viewer). Manage members and invitations in Team
+            Management and review findings in Audit Reports. The summary figures count the
+            documents you uploaded; the recent documents list covers the whole workspace.
           </AlertDescription>
         </div>
       </Alert>

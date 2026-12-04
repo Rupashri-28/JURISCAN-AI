@@ -1,6 +1,6 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from app.schemas.common import ORMModel, Timestamped
+from app.schemas.common import ORMModel, Timestamped, reject_removed_consultation_mode
 
 
 class LawyerProfileUpdate(ORMModel):
@@ -16,6 +16,13 @@ class LawyerProfileUpdate(ORMModel):
     fee_structure: str | None = Field(default=None, max_length=255)
     photo_url: str | None = Field(default=None, max_length=512)
     availability: str | None = Field(default=None, max_length=255)
+
+    @field_validator("consultation_modes")
+    @classmethod
+    def _no_video_mode(cls, value: list[str] | None) -> list[str] | None:
+        for mode in value or []:
+            reject_removed_consultation_mode(mode)
+        return value
 
 
 class LawyerProfileRead(ORMModel, Timestamped):
@@ -33,8 +40,6 @@ class LawyerProfileRead(ORMModel, Timestamped):
     fee_structure: str | None = None
     photo_url: str | None = None
     availability: str | None = None
-    verification_status: str
-    verification_notes: str | None = None
     # Derived server-side from the fields above; not stored.
     profile_complete: bool = False
 
@@ -58,7 +63,6 @@ class LawyerDirectoryEntry(BaseModel):
     fee_structure: str | None = None
     availability: str | None = None
     photo_url: str | None = None
-    verification_status: str
     profile_complete: bool = False
 
 

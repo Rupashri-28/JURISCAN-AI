@@ -43,7 +43,7 @@ const QUICK_ACTIONS: QuickAction[] = [
   },
   {
     label: "Lawyer Profile",
-    description: "Practice details and verification",
+    description: "Practice details clients see",
     icon: UserCog,
     to: "/dashboard/profile",
   },
@@ -187,14 +187,11 @@ export function LawyerDashboardPage() {
       <Alert variant="info">
         <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
         <div>
-          <AlertTitle>Sign-in and role permissions are not fully implemented</AlertTitle>
+          <AlertTitle>Working on your cases</AlertTitle>
           <AlertDescription>
-            Authentication does not exist yet. Cases, assignment and decisions are stored and
-            enforced by the backend, but the current identity is a single demo account with a
-            development-only role preview. Treat this as a scaffold, not a secure production
-            workflow. Per-case messaging, fee negotiation and consultations are live inside each
-            assigned case&apos;s workspace; a consolidated calendar and lawyer-verification review
-            are not implemented.
+            Accept an open case to become its assigned lawyer. Documents, messages, fee
+            negotiation and consultations for each case live in that case&apos;s workspace. A
+            consolidated consultation calendar is not available yet.
           </AlertDescription>
         </div>
       </Alert>

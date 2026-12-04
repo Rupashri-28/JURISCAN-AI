@@ -7,14 +7,23 @@ import { RoleProvider } from "@/context/RoleContext"
 import { DashboardLayout } from "@/layouts/DashboardLayout"
 import { MainLayout } from "@/layouts/MainLayout"
 import { ScrollToTop } from "@/components/layout/ScrollToTop"
+import { ForcedPasswordChangePage, PendingApprovalPage } from "@/pages/AccountGatePages"
+import { AdminAuditLogPage } from "@/pages/admin/AdminAuditLogPage"
+import { AdminRegistrationsPage } from "@/pages/admin/AdminRegistrationsPage"
+import { AdminUsersPage } from "@/pages/admin/AdminUsersPage"
+import { AdminDashboardPage } from "@/pages/AdminDashboardPage"
+import { AdminLoginPage } from "@/pages/AdminLoginPage"
 import { AnalysisDetailPage } from "@/pages/AnalysisDetailPage"
 import { AnalysisReportsPage } from "@/pages/AnalysisReportsPage"
+import { AuditReportsPage } from "@/pages/AuditReportsPage"
 import { AvailableCasesPage } from "@/pages/AvailableCasesPage"
 import { CaseDetailPage } from "@/pages/CaseDetailPage"
 import { DashboardPage } from "@/pages/DashboardPage"
 import { DocumentsPage } from "@/pages/DocumentsPage"
 import { FindLawyerPage } from "@/pages/FindLawyerPage"
+import { ForgotPasswordPage } from "@/pages/ForgotPasswordPage"
 import { HomePage } from "@/pages/HomePage"
+import { InvitationAcceptPage } from "@/pages/InvitationAcceptPage"
 import { LawyerProfilePage } from "@/pages/LawyerProfilePage"
 import { PrivacyPage, TermsPage } from "@/pages/LegalPage"
 import { LoginPage } from "@/pages/LoginPage"
@@ -28,6 +37,7 @@ import { PostCasePage } from "@/pages/PostCasePage"
 import { RegisterPage } from "@/pages/RegisterPage"
 import { SettingsPage } from "@/pages/SettingsPage"
 import { SignUpPage } from "@/pages/SignUpPage"
+import { TeamManagementPage } from "@/pages/TeamManagementPage"
 import { UploadPage } from "@/pages/UploadPage"
 
 function App() {
@@ -62,8 +72,41 @@ function App() {
                 </RedirectIfAuthenticated>
               }
             />
+            <Route
+              path="forgot-password"
+              element={
+                <RedirectIfAuthenticated>
+                  <ForgotPasswordPage />
+                </RedirectIfAuthenticated>
+              }
+            />
+            <Route
+              path="admin/login"
+              element={
+                <RedirectIfAuthenticated>
+                  <AdminLoginPage />
+                </RedirectIfAuthenticated>
+              }
+            />
+            <Route
+              path="account/change-password"
+              element={
+                <RequireAuth allowRestricted>
+                  <ForcedPasswordChangePage />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="account/pending"
+              element={
+                <RequireAuth allowRestricted>
+                  <PendingApprovalPage />
+                </RequireAuth>
+              }
+            />
             <Route path="privacy" element={<PrivacyPage />} />
             <Route path="terms" element={<TermsPage />} />
+            <Route path="invite/:token" element={<InvitationAcceptPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>
           <Route
@@ -102,6 +145,22 @@ function App() {
             <Route path="upload" element={<UploadPage />} />
             <Route path="documents" element={<DocumentsPage />} />
             <Route path="reports" element={<AnalysisReportsPage />} />
+            <Route
+              path="audit-reports"
+              element={
+                <RequireRole roles={["company"]}>
+                  <AuditReportsPage />
+                </RequireRole>
+              }
+            />
+            <Route
+              path="team"
+              element={
+                <RequireRole roles={["company"]}>
+                  <TeamManagementPage />
+                </RequireRole>
+              }
+            />
             <Route
               path="legal-help"
               element={
@@ -148,6 +207,38 @@ function App() {
               element={
                 <RequireRole roles={["lawyer"]}>
                   <LawyerProfilePage />
+                </RequireRole>
+              }
+            />
+            <Route
+              path="admin"
+              element={
+                <RequireRole roles={["admin"]}>
+                  <AdminDashboardPage />
+                </RequireRole>
+              }
+            />
+            <Route
+              path="admin/users"
+              element={
+                <RequireRole roles={["admin"]}>
+                  <AdminUsersPage />
+                </RequireRole>
+              }
+            />
+            <Route
+              path="admin/registrations"
+              element={
+                <RequireRole roles={["admin"]}>
+                  <AdminRegistrationsPage />
+                </RequireRole>
+              }
+            />
+            <Route
+              path="admin/audit"
+              element={
+                <RequireRole roles={["admin"]}>
+                  <AdminAuditLogPage />
                 </RequireRole>
               }
             />

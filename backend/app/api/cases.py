@@ -17,7 +17,11 @@ from fastapi import APIRouter, Query
 from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.orm import selectinload
 
-from app.api.deps import CurrentUser, DbSession, LawyerUser
+from app.api.deps import (
+    CurrentUser,
+    DbSession,
+    LawyerUser,
+)
 from app.core.exceptions import (
     ConflictError,
     ForbiddenError,
@@ -39,6 +43,10 @@ from app.models import (
     CaseNote,
     Document,
     User,
+)
+from app.services.realtime import (
+    case_connections,
+    message_public_payload as _message_payload,
 )
 from app.schemas.cases import (
     CaseAppointmentCreate,
@@ -251,8 +259,8 @@ def _case_detail(case: Case, user: User) -> dict:
     return payload
 
 
-def _ensure_viewable(case: Case, user: User) -> None:
-    """Raise 404 unless the user may see the case.
+def _ensure_viewable(db: DbSession, case: Case, user: User) -> None:
+    """Raise unless the user may see the case.
 
     Allowed: the client who posted it, the assigned lawyer, or any lawyer while
     the case is still OPEN (the available-cases marketplace).
@@ -652,7 +660,7 @@ def get_case(db: DbSession, user: CurrentUser, case_id: int) -> dict:
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_viewable(case, user)
+    _ensure_viewable(db, case, user)
     return _case_detail(case, user)
 
 
@@ -910,7 +918,7 @@ def add_case_note(
 # ---------------------------------------------------------------------------
 
 
-def _ensure_case_party(case: Case, user: User) -> None:
+def _ensure_case_party(db: DbSession, case: Case, user: User) -> None:
     if user.id not in (case.posted_by_user_id, case.assigned_lawyer_id):
         raise NotFoundError(
             f"Case {case.id} was not found.",
@@ -922,18 +930,6 @@ def _ensure_case_party(case: Case, user: User) -> None:
             "This case has no assigned lawyer yet.",
             code="case_not_assigned",
         )
-
-
-def _message_payload(message: CaseMessage) -> dict:
-    return {
-        "id": message.id,
-        "sender_user_id": message.sender_user_id,
-        "sender_name": _display_name(message.sender),
-        "body": message.body,
-        "read_at": message.read_at,
-        "created_at": message.created_at,
-        "updated_at": message.updated_at,
-    }
 
 
 def _unread_messages(db: DbSession, case_id: int, user_id: int) -> int:
@@ -1087,7 +1083,7 @@ def list_case_messages(db: DbSession, user: CurrentUser, case_id: int) -> dict:
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_case_party(case, user)
+    _ensure_case_party(db, case, user)
     return _messages_payload(db, case, user)
 
 
@@ -1106,12 +1102,19 @@ def send_case_message(
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_case_party(case, user)
+    _ensure_case_party(db, case, user)
 
-    db.add(
-        CaseMessage(case_id=case.id, sender_user_id=user.id, body=payload.body.strip())
+    message = CaseMessage(
+        case_id=case.id, sender_user_id=user.id, body=payload.body.strip()
     )
+    db.add(message)
     db.commit()
+    db.refresh(message)
+    # Persist first, then fan out to the two parties' live sockets. The sender
+    # also receives the event; the frontend deduplicates by message id.
+    case_connections.broadcast_nowait(
+        case.id, {"type": "message", "message": _message_payload(message)}
+    )
     return _messages_payload(db, case, user)
 
 
@@ -1124,7 +1127,7 @@ def mark_case_messages_read(db: DbSession, user: CurrentUser, case_id: int) -> d
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_case_party(case, user)
+    _ensure_case_party(db, case, user)
 
     db.execute(
         update(CaseMessage)
@@ -1136,6 +1139,17 @@ def mark_case_messages_read(db: DbSession, user: CurrentUser, case_id: int) -> d
         .values(read_at=datetime.now(timezone.utc))
     )
     db.commit()
+    # Let the other party's open workspace reflect the read state live. This is
+    # a notification only; the message history below remains the source of truth.
+    case_connections.broadcast_nowait(
+        case.id,
+        {
+            "type": "read",
+            "case_id": case.id,
+            "reader_user_id": user.id,
+            "read_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
     return _messages_payload(db, case, user)
 
 
@@ -1241,7 +1255,7 @@ def list_case_clarifications(db: DbSession, user: CurrentUser, case_id: int) -> 
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_viewable(case, user)
+    _ensure_viewable(db, case, user)
     return _clarifications_payload(db, case, user)
 
 
@@ -1260,7 +1274,7 @@ def create_case_clarification(
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_viewable(case, user)
+    _ensure_viewable(db, case, user)
     if case.status in COMPLETED_STATUSES:
         raise ConflictError("This case is closed.", code="case_closed")
 
@@ -1369,7 +1383,7 @@ def mark_case_clarifications_read(
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_viewable(case, user)
+    _ensure_viewable(db, case, user)
 
     stmt = update(CaseClarificationMessage).where(
         CaseClarificationMessage.case_id == case.id,
@@ -1400,7 +1414,7 @@ def list_case_fees(db: DbSession, user: CurrentUser, case_id: int) -> list[dict]
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_case_party(case, user)
+    _ensure_case_party(db, case, user)
     return _fees_payload(db, case)
 
 
@@ -1419,7 +1433,7 @@ def propose_case_fee(
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_case_party(case, user)
+    _ensure_case_party(db, case, user)
 
     # A new proposal supersedes any still-open one.
     db.execute(
@@ -1480,7 +1494,7 @@ def accept_case_fee(
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_case_party(case, user)
+    _ensure_case_party(db, case, user)
     proposal = _get_fee_or_404(db, case.id, proposal_id)
     if proposal.status != "PROPOSED":
         raise ConflictError(
@@ -1528,7 +1542,7 @@ def decline_case_fee(
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_case_party(case, user)
+    _ensure_case_party(db, case, user)
     proposal = _get_fee_or_404(db, case.id, proposal_id)
     if proposal.status != "PROPOSED":
         raise ConflictError(
@@ -1560,7 +1574,7 @@ def list_case_appointments(db: DbSession, user: CurrentUser, case_id: int) -> li
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_case_party(case, user)
+    _ensure_case_party(db, case, user)
     return _appointments_payload(db, case)
 
 
@@ -1579,7 +1593,7 @@ def propose_case_appointment(
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_case_party(case, user)
+    _ensure_case_party(db, case, user)
 
     db.add(
         CaseAppointment(
@@ -1639,7 +1653,7 @@ def _set_appointment_status(
             code="case_not_found",
             details={"case_id": case_id},
         )
-    _ensure_case_party(case, user)
+    _ensure_case_party(db, case, user)
     appointment = _get_appointment_or_404(db, case.id, appointment_id)
     if appointment.status == "CANCELLED":
         raise ConflictError(

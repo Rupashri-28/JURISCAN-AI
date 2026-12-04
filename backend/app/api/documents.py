@@ -8,13 +8,22 @@ from pathlib import Path
 
 from fastapi import APIRouter, File, Form, Query, UploadFile
 from fastapi.responses import Response
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import selectinload
 
 from app.api.deps import CurrentUser, DbSession
 from app.config import settings
-from app.core.exceptions import NotFoundError, ValidationFailed
-from app.models import Analysis, Case, CaseDocument, Clause, Document, RiskFinding
+from app.core.exceptions import ForbiddenError, NotFoundError, ValidationFailed
+from app.models import (
+    Analysis,
+    Case,
+    CaseDocument,
+    Clause,
+    Company,
+    Document,
+    RiskFinding,
+    User,
+)
 from app.schemas.documents import (
     AnalysisDetail,
     ClauseRead,
@@ -26,9 +35,19 @@ from app.schemas.documents import (
     RiskFindingRead,
 )
 from app.services.analysis import LEGACY_RULE_CATEGORIES, RULES
+from app.services.company import (
+    can_manage_company_documents,
+    can_upload_company_documents,
+)
+from app.services.document_content import (
+    clause_plaintext,
+    document_dek_if_encrypted,
+    document_plaintext,
+    plaintext_clauses,
+)
 from app.services.processing import delete_all_documents as delete_all_documents_service
 from app.services.processing import delete_document as delete_document_service
-from app.services.processing import process_upload
+from app.services.processing import process_upload_async
 from app.services.report import build_report_pdf
 
 router = APIRouter(tags=["documents"])
@@ -83,6 +102,11 @@ def _latest_analysis(document: Document) -> Analysis | None:
 def _summary_payload(document: Document) -> dict:
     analysis = _latest_analysis(document)
     findings = analysis.risk_findings if analysis else []
+    clauses_requiring_verification = sum(
+        1
+        for clause in document.clauses
+        if (clause.ocr_quality or {}).get("requires_verification")
+    )
     return {
         "id": document.id,
         "title": document.title,
@@ -94,6 +118,8 @@ def _summary_payload(document: Document) -> dict:
         "language": document.language,
         "extracted_at": document.extracted_at,
         "error_message": document.error_message,
+        "legal_hold": document.legal_hold,
+        "retention_until": document.retention_until,
         "created_at": document.created_at,
         "updated_at": document.updated_at,
         "analysis_id": analysis.id if analysis else None,
@@ -105,6 +131,10 @@ def _summary_payload(document: Document) -> dict:
         "finding_count": len(findings),
         "high_risk_count": sum(
             1 for finding in findings if finding.severity in ("HIGH", "CRITICAL")
+        ),
+        "clauses_requiring_verification": clauses_requiring_verification,
+        "unverified_findings": sum(
+            1 for finding in findings if finding.requires_review
         ),
     }
 
@@ -120,6 +150,11 @@ def _finding_payload(finding: RiskFinding, clause: Clause | None) -> dict:
         "description": finding.description,
         "recommendation": finding.recommendation,
         "citation": finding.citation,
+        "source": finding.source or "RULE",
+        "model_confidence": finding.model_confidence,
+        "requires_review": finding.requires_review,
+        "review_reason": finding.review_reason,
+        "ocr_confidence": finding.ocr_confidence,
         "clause_number": clause.clause_number if clause else None,
         "clause_heading": clause.heading if clause else None,
         "clause_page": clause.page_number if clause else None,
@@ -139,6 +174,7 @@ def _analysis_payload(analysis: Analysis, clauses_by_id: dict[int, Clause]) -> d
         "risk_score": analysis.risk_score,
         "safety_score": _safety_score(analysis.risk_score),
         "summary": analysis.summary,
+        "ml_metadata": analysis.ml_metadata,
         "started_at": analysis.started_at,
         "completed_at": analysis.completed_at,
         "created_at": analysis.created_at,
@@ -150,18 +186,51 @@ def _analysis_payload(analysis: Analysis, clauses_by_id: dict[int, Clause]) -> d
     }
 
 
-def _page_payloads(document: Document) -> list[dict]:
-    """Derive source-page character ranges from the persisted clause page numbers.
+def _page_payloads(document: Document, text: str | None) -> list[dict]:
+    """Return persisted source-page ranges, falling back for legacy documents.
 
-    Only paginated formats produce page numbers on clauses, so DOCX/TXT yield an
-    empty list and the viewer falls back to a single unpaginated section. Page
-    ranges are made contiguous (the first starts at 0 and the last ends at the
-    length of the text) so the client can slice the text without gaps.
+    New documents persist every page span, including blank pages. Legacy rows
+    predate that column, so their spans are derived from clause page numbers as
+    before. The fallback keeps old documents readable without reprocessing.
     """
 
-    text = document.text_content or ""
+    text = text or ""
     if not text:
         return []
+
+    if document.page_spans:
+        pages: list[dict] = []
+        for span in document.page_spans:
+            if not isinstance(span, dict):
+                continue
+            try:
+                number = int(span["page_number"])
+                start = max(0, min(len(text), int(span["start_offset"])))
+                end = max(start, min(len(text), int(span["end_offset"])))
+            except (KeyError, TypeError, ValueError):
+                continue
+            pages.append(
+                {
+                    "page_number": number,
+                    "start_offset": start,
+                    "end_offset": end,
+                    "source": span.get("source") or "native",
+                    "ocr_confidence": span.get("ocr_confidence"),
+                }
+            )
+        if pages:
+            pages.sort(key=lambda page: page["page_number"])
+            # The API has always exposed contiguous ranges so the client can
+            # slice text without gaps; the persisted spans remain exact.
+            for index in range(len(pages) - 1):
+                pages[index]["end_offset"] = pages[index + 1]["start_offset"]
+            return pages
+
+    return _legacy_page_payloads(document, text)
+
+
+def _legacy_page_payloads(document: Document, text: str) -> list[dict]:
+    """Derive page ranges from clause page numbers for pre-migration rows."""
 
     paginated = [clause for clause in document.clauses if clause.page_number is not None]
     paginated.sort(
@@ -189,46 +258,107 @@ def _page_payloads(document: Document) -> list[dict]:
     return pages
 
 
+def _clause_payload(
+    document: Document, clause: Clause, dek: bytes | None
+) -> dict:
+    payload = ClauseRead.model_validate(clause).model_dump()
+    payload["text"] = clause_plaintext(document, clause, dek=dek)
+    payload["normalized_text"] = clause_plaintext(
+        document, clause, dek=dek, normalized=True
+    )
+    return payload
+
+
 def _detail_payload(document: Document) -> dict:
     clauses = sorted(document.clauses, key=lambda clause: clause.clause_number)
     clauses_by_id = {clause.id: clause for clause in clauses}
     analysis = _latest_analysis(document)
+    dek = document_dek_if_encrypted(document)
+    text = document_plaintext(document, dek=dek)
     payload = _summary_payload(document)
-    payload["text_content"] = document.text_content
-    payload["pages"] = _page_payloads(document)
-    payload["clauses"] = [ClauseRead.model_validate(clause).model_dump() for clause in clauses]
+    payload["text_content"] = text
+    payload["pages"] = _page_payloads(document, text)
+    payload["ocr_quality"] = document.ocr_quality
+    payload["quality_warnings"] = document.quality_warnings or []
+    payload["clauses"] = [
+        _clause_payload(document, clause, dek) for clause in clauses
+    ]
     payload["analysis"] = (
         _analysis_payload(analysis, clauses_by_id) if analysis else None
     )
     return payload
 
 
-def _shared_document_ids(user_id: int):
+def _shared_document_ids(user: User):
     """Document ids the user may read because they are linked to a case they
     posted or are the assigned lawyer for. This is the authorization rule that
     lets an accepted lawyer open a client's attached documents without granting
-    access to any other document."""
+    access to any other document.
+    """
 
     return (
         select(CaseDocument.document_id)
         .join(Case, Case.id == CaseDocument.case_id)
         .where(
             or_(
-                Case.posted_by_user_id == user_id,
-                Case.assigned_lawyer_id == user_id,
+                Case.posted_by_user_id == user.id,
+                Case.assigned_lawyer_id == user.id,
             )
         )
     )
 
 
-def _get_document_or_404(db: DbSession, document_id: int, user_id: int) -> Document:
+def _company_scope_id(user) -> int | None:
+    if user.role == "company" and user.company_id is not None:
+        return user.company_id
+    return None
+
+
+def _owned_document_condition(user):
+    """Documents the user uploaded and may still see.
+
+    Personal documents stay visible after joining or leaving a company. A
+    company document is only visible to its uploader while they are a member of
+    that same company, so leaving a workspace revokes access to its documents
+    without touching the user's personal ones.
+    """
+
+    company_id = _company_scope_id(user)
+    if company_id is None:
+        return and_(
+            Document.user_id == user.id,
+            Document.company_id.is_(None),
+        )
+    return and_(
+        Document.user_id == user.id,
+        or_(Document.company_id.is_(None), Document.company_id == company_id),
+    )
+
+
+def _readable_document_conditions(user) -> list:
+    conditions = [
+        Document.id.in_(_shared_document_ids(user)),
+        _owned_document_condition(user),
+    ]
+    company_id = _company_scope_id(user)
+    if company_id is not None:
+        conditions.append(Document.company_id == company_id)
+    return conditions
+
+
+def _listed_document_conditions(user) -> list:
+    conditions = [_owned_document_condition(user)]
+    company_id = _company_scope_id(user)
+    if company_id is not None:
+        conditions.append(Document.company_id == company_id)
+    return conditions
+
+
+def _get_document_or_404(db: DbSession, document_id: int, user) -> Document:
     document = db.scalar(
         _document_query().where(
             Document.id == document_id,
-            or_(
-                Document.user_id == user_id,
-                Document.id.in_(_shared_document_ids(user_id)),
-            ),
+            or_(*_readable_document_conditions(user)),
         )
     )
     if document is None:
@@ -238,6 +368,37 @@ def _get_document_or_404(db: DbSession, document_id: int, user_id: int) -> Docum
             details={"document_id": document_id},
         )
     return document
+
+
+def _ensure_can_delete(user, document: Document) -> None:
+    if user.role == "company" and user.company_role == "VIEWER":
+        raise ForbiddenError(
+            "Viewers cannot delete documents.",
+            code="insufficient_company_role",
+        )
+    company_id = _company_scope_id(user)
+    if document.company_id is not None:
+        # Company records outlive the employee who uploaded them. Only the
+        # company's administrators/managers may delete them, regardless of who
+        # originally uploaded the document.
+        if (
+            document.company_id == company_id
+            and can_manage_company_documents(user)
+        ):
+            return
+        raise ForbiddenError(
+            "Only a company administrator or manager of the document's "
+            "workspace can delete it.",
+            code="document_delete_forbidden",
+            details={"document_id": document.id},
+        )
+    if document.user_id == user.id:
+        return
+    raise ForbiddenError(
+        "Only the document owner can delete it.",
+        code="document_delete_forbidden",
+        details={"document_id": document.id},
+    )
 
 
 async def _read_upload(file: UploadFile, max_bytes: int) -> bytes:
@@ -273,22 +434,44 @@ async def upload_document(
     filename = Path(file.filename or "document").name
     max_bytes = settings.max_upload_size_mb * 1024 * 1024
 
+    company_id = None
+    if user.role == "company":
+        if not can_upload_company_documents(user):
+            raise ForbiddenError(
+                "Your company role cannot upload documents.",
+                code="insufficient_company_role",
+                details={"actual": user.company_role},
+            )
+        if user.company_id is None:
+            comp_name = (user.organization_name or user.full_name or "Workspace").strip()
+            company = Company(name=comp_name)
+            db.add(company)
+            db.flush()
+            user.company_id = company.id
+            user.company_role = user.company_role or "COMPANY_ADMIN"
+            db.commit()
+        company_id = user.company_id
+
     data = await _read_upload(file, max_bytes)
     if not data:
         raise ValidationFailed("The uploaded file is empty.", code="empty_file")
 
-    document = process_upload(
-        db,
-        user=user,
+    user_id = user.id
+    document_id = await process_upload_async(
+        user_id=user_id,
         data=data,
         filename=filename,
         content_type=file.content_type,
         title=title,
         max_size_bytes=max_bytes,
         force=force,
+        company_id=company_id,
     )
 
-    document = _get_document_or_404(db, document.id, user.id)
+    # The worker committed in its own session. End this request transaction so
+    # the re-query sees the committed document rather than a stale snapshot.
+    db.rollback()
+    document = _get_document_or_404(db, document_id, user)
     return _detail_payload(document)
 
 
@@ -303,7 +486,7 @@ def list_documents(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> dict:
-    stmt = _document_query().where(Document.user_id == user.id)
+    stmt = _document_query().where(or_(*_listed_document_conditions(user)))
     if q and q.strip():
         pattern = f"%{q.strip().lower()}%"
         stmt = stmt.where(
@@ -332,13 +515,23 @@ def list_documents(
 
 @router.get("/documents/{document_id}", response_model=DocumentDetail)
 def get_document(db: DbSession, user: CurrentUser, document_id: int) -> dict:
-    document = _get_document_or_404(db, document_id, user.id)
+    document = _get_document_or_404(db, document_id, user)
     return _detail_payload(document)
 
 
 @router.delete("/documents", response_model=DeleteAllResult)
 def delete_all_documents(db: DbSession, user: CurrentUser) -> dict:
-    deleted = delete_all_documents_service(db, user.id)
+    if user.role == "company" and user.company_role == "VIEWER":
+        raise ForbiddenError(
+            "Viewers cannot delete documents.",
+            code="insufficient_company_role",
+        )
+    company_id = (
+        _company_scope_id(user)
+        if can_manage_company_documents(user)
+        else None
+    )
+    deleted = delete_all_documents_service(db, user.id, company_id=company_id)
     return {"deleted": deleted}
 
 
@@ -348,7 +541,11 @@ def delete_document(
     user: CurrentUser,
     document_id: int,
 ) -> Response:
-    document = _get_document_or_404(db, document_id, user.id)
+    document = _get_document_or_404(db, document_id, user)
+    # Reading a document (owner, case-share or company scope) is not enough
+    # to delete it: only the owner or a company admin/manager of the
+    # document's company workspace may remove it.
+    _ensure_can_delete(user, document)
     delete_document_service(db, document)
     return Response(status_code=204)
 
@@ -359,7 +556,7 @@ def get_analysis_report(
     user: CurrentUser,
     document_id: int,
 ) -> Response:
-    document = _get_document_or_404(db, document_id, user.id)
+    document = _get_document_or_404(db, document_id, user)
     if document.status != "PROCESSED":
         raise ValidationFailed(
             "The report is only available once the document has been analyzed.",
@@ -374,7 +571,8 @@ def get_analysis_report(
             details={"document_id": document_id},
         )
     clauses = sorted(document.clauses, key=lambda clause: clause.clause_number)
-    clauses_by_id = {clause.id: clause for clause in clauses}
+    report_clauses = plaintext_clauses(document, clauses)
+    clauses_by_id = {clause.id: clause for clause in report_clauses}
     payload = build_report_pdf(document, analysis, clauses_by_id)
     return Response(
         content=payload,
@@ -395,10 +593,7 @@ def get_analysis(db: DbSession, user: CurrentUser, analysis_id: int) -> dict:
         .join(Document, Analysis.document_id == Document.id)
         .where(
             Analysis.id == analysis_id,
-            or_(
-                Document.user_id == user.id,
-                Document.id.in_(_shared_document_ids(user.id)),
-            ),
+            or_(*_readable_document_conditions(user)),
         )
     )
     if analysis is None:
@@ -417,7 +612,7 @@ def get_analysis(db: DbSession, user: CurrentUser, analysis_id: int) -> dict:
 @router.get("/stats/overview", response_model=OverviewStats)
 def overview_stats(db: DbSession, user: CurrentUser) -> dict:
     documents = list(
-        db.scalars(_document_query().where(Document.user_id == user.id)).all()
+        db.scalars(_document_query().where(_owned_document_condition(user))).all()
     )
     total = len(documents)
     processed = sum(1 for document in documents if document.status == "PROCESSED")
@@ -450,7 +645,13 @@ def overview_stats(db: DbSession, user: CurrentUser) -> dict:
     high_risk_findings = sum(
         1 for finding in findings if finding.severity in ("HIGH", "CRITICAL")
     )
-    category_counter = Counter(RULE_CATEGORY.get(finding.rule_code, "Other") for finding in findings)
+    category_counter = Counter(
+        RULE_CATEGORY.get(
+            finding.rule_code,
+            "ML-flagged (unverified)" if finding.source == "ML" else "Other",
+        )
+        for finding in findings
+    )
     category_counts = [
         {"category": category, "count": count}
         for category, count in category_counter.most_common()

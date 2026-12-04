@@ -1,109 +1,117 @@
-import { Activity, Database, Server, ShieldCheck } from "lucide-react"
+import { Building2, Gavel, ScrollText, UserCheck, UserX, Users } from "lucide-react"
+import { useCallback } from "react"
+import { Link } from "react-router-dom"
 
-import { ErrorState, LoadingState } from "@/components/common/States"
+import { ErrorState, LoadingSkeleton } from "@/components/common/States"
+import { StatCard } from "@/components/dashboard/StatCard"
 import { PageHeader } from "@/components/layout/PageHeader"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { useHealth } from "@/hooks/useHealth"
-import { useStatus } from "@/hooks/useStatus"
-import { API_BASE_URL } from "@/lib/api"
+import { useAsync } from "@/hooks/useAsync"
+import { auditActionLabel, getAdminOverview } from "@/lib/admin"
+import { formatDateTime } from "@/lib/format"
+import { ROLE_META, USER_ROLES } from "@/lib/roles"
 
-/**
- * Admin overview. It reports only live backend/database status from the public
- * endpoints — no invented governance metrics. The management surfaces shown in
- * the sidebar (team management, audit log) are not implemented yet.
- */
+/** Platform admin overview: live counts from the admin API only. */
 export function AdminDashboardPage() {
-  const { state: health, refresh: refreshHealth } = useHealth()
-  const { state: status, refresh: refreshStatus } = useStatus()
+  const loader = useCallback(() => getAdminOverview(), [])
+  const { state, refresh } = useAsync(loader)
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl flex-col gap-6">
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <PageHeader
-        title="Administration"
-        description="Platform status and governance overview."
+        title="Platform administration"
+        description="Accounts, registration approvals and administrative activity."
+        actions={
+          <Button asChild>
+            <Link to="/dashboard/admin/registrations">
+              <UserCheck className="size-4" aria-hidden="true" />
+              Review requests
+            </Link>
+          </Button>
+        }
       />
 
-      <Alert variant="info">
-        <ShieldCheck className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <div>
-          <AlertTitle>Admin tooling is not implemented yet</AlertTitle>
-          <AlertDescription>
-            Team management, audit logs and lawyer verification review are planned but not built.
-            This page only surfaces live platform status.
-          </AlertDescription>
-        </div>
-      </Alert>
-
-      <Card>
-        <CardHeader className="flex-row items-center justify-between">
-          <CardTitle>Live system status</CardTitle>
-          <Badge variant="outline">
-            <Server className="size-3" aria-hidden="true" />
-            {API_BASE_URL}
-          </Badge>
-        </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2">
-          <div className="rounded-lg border border-border p-4">
-            <p className="mb-2 flex items-center gap-2 text-sm font-medium">
-              <Activity className="size-4 text-muted-foreground" aria-hidden="true" />
-              Backend
-            </p>
-            {health.phase === "loading" || health.phase === "idle" ? (
-              <LoadingState label="Contacting backend…" />
-            ) : health.phase === "error" ? (
-              <ErrorState
-                title="Backend unreachable"
-                description={health.error ?? undefined}
-                onRetry={() => void refreshHealth()}
-              />
-            ) : (
-              <dl className="flex flex-col gap-1 text-sm">
-                <div className="flex justify-between">
-                  <dt className="text-muted-foreground">Status</dt>
-                  <dd className="font-medium capitalize">{health.data?.status}</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-muted-foreground">Environment</dt>
-                  <dd className="font-medium">{health.data?.environment}</dd>
-                </div>
-              </dl>
-            )}
+      {state.phase === "error" ? (
+        <ErrorState description={state.error ?? undefined} onRetry={refresh} />
+      ) : state.data === null ? (
+        <LoadingSkeleton rows={4} />
+      ) : (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <StatCard label="Registered users" value={state.data.users_total} icon={Users} hint={`${state.data.active_users} active`} />
+            <StatCard
+              label="Pending lawyers"
+              value={state.data.pending_lawyers}
+              icon={Gavel}
+              tone={state.data.pending_lawyers > 0 ? "warning" : "default"}
+            />
+            <StatCard
+              label="Pending companies"
+              value={state.data.pending_companies}
+              icon={Building2}
+              tone={state.data.pending_companies > 0 ? "warning" : "default"}
+            />
+            <StatCard
+              label="Deactivated accounts"
+              value={state.data.inactive_users}
+              icon={UserX}
+              hint={`${state.data.rejected_registrations} rejected registrations`}
+            />
           </div>
 
-          <div className="rounded-lg border border-border p-4">
-            <p className="mb-2 flex items-center gap-2 text-sm font-medium">
-              <Database className="size-4 text-muted-foreground" aria-hidden="true" />
-              Database
-            </p>
-            {status.phase === "loading" || status.phase === "idle" ? (
-              <LoadingState label="Checking services…" />
-            ) : status.phase === "error" ? (
-              <ErrorState
-                title="Status unavailable"
-                description={status.error ?? undefined}
-                onRetry={() => void refreshStatus()}
-              />
-            ) : (
-              <dl className="flex flex-col gap-1 text-sm">
-                <div className="flex justify-between">
-                  <dt className="text-muted-foreground">Overall</dt>
-                  <dd className="font-medium capitalize">{status.data?.status}</dd>
-                </div>
-                <div className="flex items-center justify-between">
-                  <dt className="text-muted-foreground">Connection</dt>
-                  <dd>
-                    <Badge variant={status.data?.database === "ok" ? "success" : "destructive"}>
-                      {status.data?.database ?? "unknown"}
-                    </Badge>
-                  </dd>
-                </div>
-              </dl>
-            )}
+          <div className="grid gap-4 lg:grid-cols-[1fr_1.4fr]">
+            <Card>
+              <CardHeader>
+                <CardTitle>Users by role</CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-2 text-sm">
+                {USER_ROLES.map((role) => (
+                  <Link
+                    key={role}
+                    to={`/dashboard/admin/users?role=${role}`}
+                    className="flex items-center justify-between rounded-md px-2 py-1.5 hover:bg-muted/50"
+                  >
+                    <span>{ROLE_META[role].label}</span>
+                    <span className="font-medium">{state.data!.users_by_role[role] ?? 0}</span>
+                  </Link>
+                ))}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="flex-row items-center justify-between">
+                <CardTitle>Recent administrative actions</CardTitle>
+                <Button asChild variant="outline" size="sm">
+                  <Link to="/dashboard/admin/audit">
+                    <ScrollText className="size-4" aria-hidden="true" />
+                    Audit log
+                  </Link>
+                </Button>
+              </CardHeader>
+              <CardContent>
+                {state.data.recent_actions.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No administrative actions yet.</p>
+                ) : (
+                  <ul className="flex flex-col divide-y divide-border text-sm">
+                    {state.data.recent_actions.map((entry) => (
+                      <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                        <span>
+                          <span className="font-medium">{auditActionLabel(entry.action)}</span>
+                          {entry.target_email ? (
+                            <span className="text-muted-foreground"> · {entry.target_email}</span>
+                          ) : null}
+                        </span>
+                        <span className="text-xs text-muted-foreground">{formatDateTime(entry.created_at)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </CardContent>
+            </Card>
           </div>
-        </CardContent>
-      </Card>
+        </>
+      )}
     </div>
   )
 }

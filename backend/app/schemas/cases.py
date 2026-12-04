@@ -3,7 +3,7 @@ from datetime import datetime
 from pydantic import BaseModel, Field, field_validator
 
 from app.models.case import CASE_CATEGORIES, CASE_URGENCIES
-from app.schemas.common import ORMModel, Timestamped
+from app.schemas.common import ORMModel, Timestamped, reject_removed_consultation_mode
 
 
 class CaseCreate(ORMModel):
@@ -21,6 +21,11 @@ class CaseCreate(ORMModel):
     # Documents owned by the posting user to attach to the case. Ownership is
     # verified server-side; unknown or unowned ids are rejected.
     document_ids: list[int] = Field(default_factory=list)
+
+    @field_validator("consultation_method")
+    @classmethod
+    def _no_video_consultation(cls, value: str | None) -> str | None:
+        return reject_removed_consultation_mode(value)
 
     @field_validator("category")
     @classmethod
@@ -233,6 +238,11 @@ class CaseAppointmentCreate(ORMModel):
     mode: str | None = Field(default=None, max_length=32)
     location: str | None = Field(default=None, max_length=255)
     notes: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("mode")
+    @classmethod
+    def _no_video_mode(cls, value: str | None) -> str | None:
+        return reject_removed_consultation_mode(value)
 
 
 class CaseAppointmentRead(ORMModel, Timestamped):

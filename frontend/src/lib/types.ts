@@ -50,6 +50,8 @@ export interface DocumentSummary {
   safety_score: number | null
   finding_count: number
   high_risk_count: number
+  clauses_requiring_verification: number
+  unverified_findings: number
 }
 
 export interface ClauseRead {
@@ -66,6 +68,18 @@ export interface ClauseRead {
   label?: string | null
   level?: number
   parent_id?: number | null
+  normalized_text?: string | null
+  normalization_changes?: Record<string, unknown>[] | null
+  ocr_quality?: {
+    source?: string
+    page_number?: number | null
+    confidence?: number | null
+    min_confidence?: number | null
+    low_confidence_ratio?: number
+    low_confidence_lines?: Record<string, unknown>[]
+    warnings?: string[]
+    requires_verification?: boolean
+  } | null
   created_at: string
   updated_at: string
 }
@@ -85,6 +99,13 @@ export interface RiskFindingRead {
   clause_page: number | null
   clause_label?: string | null
   clause_level?: number | null
+  requires_review?: boolean
+  review_reason?: string | null
+  ocr_confidence?: number | null
+  /** "RULE" = rule-based baseline; "ML" = approved InLegalBERT classifier. */
+  source?: "RULE" | "ML"
+  /** Softmax confidence behind an ML finding; null for rule findings. */
+  model_confidence?: number | null
   created_at: string
   updated_at: string
 }
@@ -97,6 +118,7 @@ export interface AnalysisRead {
   risk_score: number | null
   safety_score: number | null
   summary: string | null
+  ml_metadata?: Record<string, unknown> | null
   started_at: string | null
   completed_at: string | null
   created_at: string
@@ -108,11 +130,15 @@ export interface DocumentPage {
   page_number: number
   start_offset: number
   end_offset: number
+  source?: string
+  ocr_confidence?: number | null
 }
 
 export interface DocumentDetail extends DocumentSummary {
   text_content: string | null
   pages: DocumentPage[]
+  ocr_quality?: Record<string, unknown> | null
+  quality_warnings?: string[]
   clauses: ClauseRead[]
   analysis: AnalysisRead | null
 }
@@ -253,8 +279,6 @@ export interface LawyerProfile {
   fee_structure: string | null
   photo_url: string | null
   availability: string | null
-  verification_status: string
-  verification_notes: string | null
   profile_complete: boolean
   created_at: string
   updated_at: string
@@ -273,7 +297,6 @@ export interface LawyerDirectoryEntry {
   fee_structure: string | null
   availability: string | null
   photo_url: string | null
-  verification_status: string
   profile_complete: boolean
 }
 
@@ -364,3 +387,37 @@ export interface NotificationItem {
   case_id: number | null
   created_at: string
 }
+
+export interface CallRead {
+  id: number
+  case_id: number
+  caller_id: number
+  receiver_id: number
+  caller_name: string | null
+  receiver_name: string | null
+  status: "RINGING" | "ACCEPTED" | "REJECTED" | "MISSED" | "ENDED" | "FAILED"
+  answered_at: string | null
+  ended_at: string | null
+  duration: number | null
+  created_at: string
+  updated_at: string
+}
+
+export interface CallListResponse {
+  items: CallRead[]
+  total: number
+}
+
+export interface ActiveCallResponse {
+  active_call: CallRead | null
+}
+
+export type CallState =
+  | "idle"
+  | "requesting_permission"
+  | "calling"
+  | "ringing"
+  | "connecting"
+  | "connected"
+  | "ended"
+  | "failed"

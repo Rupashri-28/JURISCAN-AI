@@ -1,14 +1,14 @@
 """Tests for the case browsing and lawyer decision workflow.
 
 These tests exercise real server-side authorization by overriding the current
-user dependency, because no authentication layer exists yet.
+user dependency, so each test can act as a specific user.
 """
 
 import pytest
 
 from app.api.deps import get_current_user
 from app.core.database import SessionLocal
-from app.models import User
+from app.models import Case, LawyerProfile, User
 
 CONTRACT = """1. Indemnity
 The Supplier shall indemnify the Customer against all losses without any cap.
@@ -18,7 +18,9 @@ The Customer may terminate this Agreement for convenience at any time.
 """
 
 
-def _make_user(role: str, name: str) -> User:
+def _make_user(
+    role: str, name: str, with_profile: bool = True
+) -> User:
     db = SessionLocal()
     try:
         user = User(
@@ -28,6 +30,11 @@ def _make_user(role: str, name: str) -> User:
             role=role,
         )
         db.add(user)
+        db.flush()
+        if role == "lawyer" and with_profile:
+            db.add(
+                LawyerProfile(user_id=user.id)
+            )
         db.commit()
         db.refresh(user)
         db.expunge(user)
@@ -136,6 +143,66 @@ def test_accept_assigns_case_exclusively(client, login):
     assert client.get("/api/cases/mine").json()["active"][0]["id"] == case_id
 
 
+@pytest.mark.parametrize("with_profile", [True, False], ids=["profile", "no-profile"])
+def test_any_lawyer_can_take_confidential_case_actions(client, login, with_profile):
+    """There is no verification step: every authenticated lawyer, including one
+    who has not filled in a profile, can act on open cases immediately."""
+
+    suffix = "profile" if with_profile else "bare"
+    client_user = _make_user("individual", f"client-open-{suffix}")
+    asker = _make_user("lawyer", f"lawyer-asker-{suffix}", with_profile=with_profile)
+    taker = _make_user("lawyer", f"lawyer-taker-{suffix}", with_profile=with_profile)
+    login(client_user)
+    case_id = _create_case(client).json()["id"]
+
+    login(asker)
+    clarification = client.post(
+        f"/api/cases/{case_id}/clarifications",
+        json={"message": "Please share the deed."},
+    )
+    assert clarification.status_code == 201, clarification.text
+
+    login(taker)
+    request_info = client.post(
+        f"/api/cases/{case_id}/request-info", json={"message": "Need the survey map."}
+    )
+    assert request_info.status_code == 200, request_info.text
+    accepted = client.post(f"/api/cases/{case_id}/accept")
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["assigned_lawyer_id"] == taker.id
+
+
+@pytest.mark.parametrize("with_profile", [True, False], ids=["profile", "no-profile"])
+def test_assigned_lawyer_reads_confidential_case_resources(client, login, with_profile):
+    suffix = "profile" if with_profile else "bare"
+    client_user = _make_user("individual", f"client-assigned-{suffix}")
+    lawyer = _make_user("lawyer", f"lawyer-assigned-{suffix}", with_profile=with_profile)
+    outsider = _make_user("lawyer", f"lawyer-outsider-{suffix}")
+
+    login(client_user)
+    upload = client.post(
+        "/api/documents",
+        files={"file": ("contract.txt", CONTRACT.encode("utf-8"), "text/plain")},
+    )
+    assert upload.status_code == 201, upload.text
+    document_id = upload.json()["id"]
+    case_id = _create_case(client, document_ids=[document_id]).json()["id"]
+
+    login(lawyer)
+    assert client.post(f"/api/cases/{case_id}/accept").status_code == 200
+    assert client.get(f"/api/cases/{case_id}").status_code == 200
+    assert client.get(f"/api/documents/{document_id}").status_code == 200
+    assert client.get(f"/api/documents/{document_id}/report").status_code == 200
+    assert client.get(f"/api/cases/{case_id}/messages").status_code == 200
+
+    # Exclusive assignment: another lawyer sees none of it.
+    login(outsider)
+    assert client.get(f"/api/cases/{case_id}").status_code == 404
+    assert client.get(f"/api/documents/{document_id}").status_code == 404
+    assert client.get(f"/api/documents/{document_id}/report").status_code == 404
+    assert client.get(f"/api/cases/{case_id}/messages").status_code == 404
+
+
 def test_reject_requires_reason(client, login):
     client_user = _make_user("individual", "client-reject")
     lawyer = _make_user("lawyer", "lawyer-reject")
@@ -225,6 +292,33 @@ def test_assigned_lawyer_can_open_attached_document(client, login):
     assert client.get(f"/api/documents/{document_id}").status_code == 404
 
 
+def test_assigned_lawyer_cannot_delete_client_document(client, login):
+    client_user = _make_user("individual", "client-delete-doc")
+    lawyer = _make_user("lawyer", "lawyer-delete-doc")
+
+    login(client_user)
+    upload = client.post(
+        "/api/documents",
+        files={"file": ("contract.txt", CONTRACT.encode("utf-8"), "text/plain")},
+    )
+    assert upload.status_code == 201, upload.text
+    document_id = upload.json()["id"]
+    case_id = _create_case(client, document_ids=[document_id]).json()["id"]
+
+    login(lawyer)
+    assert client.post(f"/api/cases/{case_id}/accept").status_code == 200
+    assert client.get(f"/api/documents/{document_id}").status_code == 200
+
+    denied = client.delete(f"/api/documents/{document_id}")
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "document_delete_forbidden"
+    assert client.get(f"/api/documents/{document_id}").status_code == 200
+
+    login(client_user)
+    assert client.delete(f"/api/documents/{document_id}").status_code == 204
+    assert client.get(f"/api/documents/{document_id}").status_code == 404
+
+
 def test_cannot_attach_documents_you_do_not_own(client, login):
     owner = _make_user("individual", "doc-owner")
     intruder = _make_user("individual", "doc-intruder")
@@ -309,8 +403,8 @@ def test_lawyer_profile_defaults_and_update(client, login):
 
     profile = client.get("/api/lawyer/profile")
     assert profile.status_code == 200
-    assert profile.json()["verification_status"] == "UNVERIFIED"
     assert profile.json()["profile_complete"] is False
+    assert "verification_status" not in profile.json()
 
     updated = client.put(
         "/api/lawyer/profile",
@@ -325,6 +419,29 @@ def test_lawyer_profile_defaults_and_update(client, login):
     assert updated.status_code == 200
     assert updated.json()["profile_complete"] is True
 
-    submitted = client.post("/api/lawyer/profile/verification")
-    assert submitted.status_code == 200
-    assert submitted.json()["verification_status"] == "PENDING"
+    # The verification submission workflow no longer exists.
+    assert client.post("/api/lawyer/profile/verification").status_code in (404, 405)
+
+
+def test_lawyers_gain_no_company_or_admin_permissions(client, login):
+    lawyer = _make_user("lawyer", "lawyer-no-escalation")
+    login(lawyer)
+
+    for path in (
+        "/api/company/team",
+        "/api/company/team/overview",
+        "/api/company/team/invitations",
+        "/api/company/audit-reports",
+        "/api/company/audit-reports/overview",
+    ):
+        response = client.get(path)
+        assert response.status_code == 403, (path, response.text)
+    invite = client.post(
+        "/api/company/team/invitations",
+        json={"email": "victim@example.com", "role": "COMPANY_ADMIN"},
+    )
+    assert invite.status_code in (403, 422), invite.text
+    # Lawyer-only routes still reject the other roles.
+    login(_make_user("company", "company-not-lawyer"))
+    assert client.get("/api/cases/mine").status_code == 403
+    assert client.get("/api/lawyer/profile").status_code == 403

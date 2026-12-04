@@ -4,7 +4,6 @@ import { Link, useLocation, useNavigate } from "react-router-dom"
 import { cn } from "@/lib/utils"
 
 import { Brand } from "@/components/layout/Brand"
-import { ConnectionStatus } from "@/components/layout/ConnectionStatus"
 import { ThemeToggle } from "@/components/layout/ThemeToggle"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -94,8 +93,7 @@ function AccountMenu() {
               role="menuitem"
               onClick={() => {
                 setOpen(false)
-                logout()
-                navigate("/")
+                void logout().finally(() => navigate("/"))
               }}
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-sm text-destructive transition-colors hover:bg-destructive/10"
             >
@@ -146,7 +144,6 @@ export function Navbar() {
         </nav>
 
         <div className="hidden items-center gap-3 md:flex">
-          <ConnectionStatus compact />
           <ThemeToggle />
           {authenticated ? <AccountMenu /> : <AuthActions />}
         </div>
@@ -200,8 +197,7 @@ export function Navbar() {
                   size="sm"
                   onClick={() => {
                     setOpen(false)
-                    logout()
-                    navigate("/")
+                    void logout().finally(() => navigate("/"))
                   }}
                 >
                   <LogOut className="size-4" aria-hidden="true" />
@@ -214,9 +210,6 @@ export function Navbar() {
               </div>
             )}
 
-            <div className="flex items-center justify-between pt-2">
-              <ConnectionStatus compact />
-            </div>
           </div>
         </div>
       ) : null}

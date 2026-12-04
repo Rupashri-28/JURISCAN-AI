@@ -2,8 +2,9 @@
 
 PyTorch and Transformers are imported lazily inside :meth:`TaskPredictor.load`,
 so the backend application can import ``app.ml`` without the ML extras being
-installed. This module is intentionally isolated from the rule-based analyzer
-and is not wired into any production route yet.
+installed. The document pipeline reaches this class only through
+``app.ml.inference``, which first checks that a checkpoint is a fine-tuned
+classifier that passed its quality gate.
 """
 
 from __future__ import annotations
@@ -98,17 +99,42 @@ class TaskPredictor:
         resolved = resolve_device(device)
         tokenizer = AutoTokenizer.from_pretrained(str(directory))
         model = AutoModelForSequenceClassification.from_pretrained(str(directory))
+        # The classification head's own id2label is authoritative for the
+        # output order; label_map.json is only a fallback for older exports.
+        head_labels = getattr(model.config, "id2label", None) or {}
+        if len(head_labels) == model.config.num_labels and all(
+            not str(head_labels[i]).startswith("LABEL_") for i in range(model.config.num_labels)
+        ):
+            labels = [str(head_labels[i]) for i in range(model.config.num_labels)]
+        if len(labels) != model.config.num_labels:
+            raise ValueError(
+                f"Checkpoint at {directory} has {model.config.num_labels} outputs "
+                f"but {len(labels)} labels."
+            )
         model.to(resolved)
         model.eval()
         return cls(task, model, tokenizer, labels, resolved, max_length=max_length)
 
     def predict(self, texts: Sequence[str], batch_size: int = 16) -> list[Prediction]:
+        """Predict a label for every text, preserving input order.
+
+        Texts are processed in length-sorted batches so that padding inside a
+        batch stays small, which is the main CPU cost for short clauses mixed
+        with long ones. ``inference_mode`` disables autograd bookkeeping.
+        """
+
         import torch
 
-        results: list[Prediction] = []
-        with torch.no_grad():
-            for start in range(0, len(texts), batch_size):
-                batch = list(texts[start : start + batch_size])
+        texts = list(texts)
+        if not texts:
+            return []
+        batch_size = max(1, int(batch_size))
+        order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+        results: list[Prediction | None] = [None] * len(texts)
+        with torch.inference_mode():
+            for start in range(0, len(order), batch_size):
+                indices = order[start : start + batch_size]
+                batch = [texts[i] for i in indices]
                 encoded = self.tokenizer(
                     batch,
                     truncation=True,
@@ -117,20 +143,18 @@ class TaskPredictor:
                     return_tensors="pt",
                 ).to(self.device)
                 logits = self.model(**encoded).logits
-                probabilities = torch.softmax(logits, dim=-1).cpu()
-                for row in probabilities:
+                probabilities = torch.softmax(logits.float(), dim=-1).cpu()
+                for position, row in zip(indices, probabilities):
                     index = int(torch.argmax(row).item())
                     scores = {
                         label: round(float(row[i]), 6) for i, label in enumerate(self.labels)
                     }
-                    results.append(
-                        Prediction(
-                            label=self.labels[index],
-                            confidence=round(float(row[index]), 6),
-                            scores=scores,
-                        )
+                    results[position] = Prediction(
+                        label=self.labels[index],
+                        confidence=round(float(row[index]), 6),
+                        scores=scores,
                     )
-        return results
+        return [result for result in results if result is not None]
 
     def predict_one(self, text: str) -> Prediction:
         return self.predict([text])[0]

@@ -1,6 +1,7 @@
-import { Bell, RefreshCw, Save, SlidersHorizontal, User } from "lucide-react"
+import { Bell, KeyRound, RefreshCw, Save, SlidersHorizontal, User } from "lucide-react"
 import { useCallback, useEffect, useState } from "react"
 
+import { ChangePasswordForm } from "@/components/account/ChangePasswordForm"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
@@ -128,6 +129,19 @@ export function SettingsPage() {
     </div>
   )
 
+  // Available to every role, independent of whether preferences loaded.
+  const passwordCard = (
+    <Card>
+      <CardHeader className="flex-row items-center gap-2">
+        <KeyRound className="size-4 text-muted-foreground" aria-hidden="true" />
+        <CardTitle>Change password</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <ChangePasswordForm />
+      </CardContent>
+    </Card>
+  )
+
   if (status === "loading") {
     return (
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
@@ -157,6 +171,7 @@ export function SettingsPage() {
             </Button>
           </CardContent>
         </Card>
+        {passwordCard}
       </div>
     )
   }
@@ -364,6 +379,8 @@ export function SettingsPage() {
           </div>
         </CardContent>
       </Card>
+
+      {passwordCard}
     </div>
   )
 }

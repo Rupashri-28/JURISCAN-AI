@@ -1,10 +1,9 @@
 /**
  * Workspace roles.
  *
- * Authentication is not implemented yet, so the frontend only carries the
- * concept of an "active workspace role" used to shape navigation. No session,
- * credentials or identity are fabricated here. When auth lands, the role can be
- * sourced from the authenticated user and fed into `RoleProvider`.
+ * The active role comes from the authenticated user and only shapes navigation
+ * and layout. Every permission is enforced by the backend; nothing here grants
+ * access on its own.
  */
 export type UserRole = "individual" | "company" | "lawyer" | "admin"
 
@@ -47,8 +46,8 @@ export function isUserRole(value: string | null | undefined): value is UserRole 
 
 /**
  * Canonical dashboard URL for a workspace role. The client / company / lawyer
- * dashboards are distinct, role-protected routes; admin shares the default
- * overview. Callers must only pass a role sourced from the authenticated user.
+ * and admin dashboards are distinct, role-protected routes. Callers must only
+ * pass a role sourced from the authenticated user.
  */
 export function dashboardPathForRole(role: UserRole): string {
   switch (role) {
@@ -57,7 +56,7 @@ export function dashboardPathForRole(role: UserRole): string {
     case "lawyer":
       return "/dashboard/lawyer"
     case "admin":
-      return "/dashboard"
+      return "/dashboard/admin"
     default:
       return "/dashboard/client"
   }

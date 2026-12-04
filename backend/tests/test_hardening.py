@@ -12,10 +12,12 @@ import pytest
 
 from app.api.deps import get_current_user
 from app.core.database import SessionLocal
-from app.models import User
+from app.models import LawyerProfile, User
 
 
-def _make_user(role: str, name: str) -> User:
+def _make_user(
+    role: str, name: str, with_profile: bool = True
+) -> User:
     db = SessionLocal()
     try:
         user = User(
@@ -25,6 +27,11 @@ def _make_user(role: str, name: str) -> User:
             role=role,
         )
         db.add(user)
+        db.flush()
+        if role == "lawyer" and with_profile:
+            db.add(
+                LawyerProfile(user_id=user.id)
+            )
         db.commit()
         db.refresh(user)
         db.expunge(user)
@@ -358,7 +365,7 @@ def test_appointment_proposer_cannot_confirm_and_cannot_reconfirm(client, login)
     login(client_user)
     appointment_id = client.post(
         f"/api/cases/{case_id}/appointments",
-        json={"scheduled_at": "2030-02-02T10:00:00+00:00", "mode": "video"},
+        json={"scheduled_at": "2030-02-02T10:00:00+00:00", "mode": "phone"},
     ).json()[0]["id"]
     own_confirm = client.post(f"/api/cases/{case_id}/appointments/{appointment_id}/confirm")
     assert own_confirm.status_code == 403

@@ -18,7 +18,6 @@ import {
 } from "lucide-react"
 import { Link } from "react-router-dom"
 
-import { ConnectionStatus } from "@/components/layout/ConnectionStatus"
 import { Button } from "@/components/ui/button"
 import {
   Card,
@@ -190,15 +189,6 @@ export function HomePage() {
                 Find Empanelled Advocate
               </Link>
             </Button>
-          </div>
-
-          {/* Engine Status */}
-          <div
-            className="animate-rise mt-6 inline-flex items-center gap-2.5 rounded-lg border border-[#C5A059]/30 bg-white/80 dark:bg-card/60 px-3.5 py-1.5 text-xs text-[#524648] dark:text-muted-foreground backdrop-blur-sm shadow-sm"
-            style={{ animationDelay: "280ms" }}
-          >
-            <span>Nyaya Engine Status:</span>
-            <ConnectionStatus compact />
           </div>
 
           {/* Indian Legal Trust Bar */}
